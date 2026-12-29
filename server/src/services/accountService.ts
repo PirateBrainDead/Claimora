@@ -180,6 +180,7 @@ export class AccountService {
     const existing = this.getById(id);
     if (!existing) return false;
     this.db.raw.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+    this.clearLoginCredentials(id);
     try {
       if (existing.sessionDir && fs.existsSync(existing.sessionDir)) {
         fs.rmSync(existing.sessionDir, { recursive: true, force: true });
@@ -243,5 +244,47 @@ export class AccountService {
 
   clearSecret(accountId: string): void {
     this.db.raw.prepare('DELETE FROM account_secrets WHERE account_id = ?').run(accountId);
+  }
+
+  /**
+   * Optional user-supplied login email & password encrypted separately with its own HKDF context
+   * for interactive Remote Browser auto-fill (never logged, never returned over API).
+   */
+  saveLoginCredentials(accountId: string, email: string, password: string): void {
+    const encrypted = this.vault.encryptJson(
+      { email: email.trim(), password, savedAt: new Date().toISOString() },
+      `creds:${accountId}`
+    );
+    const now = new Date().toISOString();
+    this.db.raw
+      .prepare(
+        `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      )
+      .run(`creds:${accountId}`, encrypted, now);
+  }
+
+  loadLoginCredentials(accountId: string): { email: string; password: string } | null {
+    const row = this.db.raw
+      .prepare('SELECT value_json FROM settings WHERE key = ?')
+      .get(`creds:${accountId}`) as { value_json: string } | undefined;
+    if (!row) return null;
+    try {
+      return this.vault.decryptJson<{ email: string; password: string }>(row.value_json, `creds:${accountId}`);
+    } catch {
+      return null;
+    }
+  }
+
+  clearLoginCredentials(accountId: string): void {
+    this.db.raw.prepare('DELETE FROM settings WHERE key = ?').run(`creds:${accountId}`);
+  }
+
+  getCredentialMeta(accountId: string): { hasSavedCredentials: boolean; savedCredentialEmail: string | null } {
+    const creds = this.loadLoginCredentials(accountId);
+    return {
+      hasSavedCredentials: Boolean(creds?.email && creds?.password),
+      savedCredentialEmail: creds?.email ?? null,
+    };
   }
 }

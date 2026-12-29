@@ -15,6 +15,7 @@ import {
   Globe,
   RotateCcw,
   AlertTriangle,
+  Wand2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AccountRecord, NoVncSessionRecord } from '../types';
@@ -43,6 +44,7 @@ export function RemoteBrowserPage({
   // Save Session / Manual Auth Code / Browser Health state
   const [savingSession, setSavingSession] = useState(false);
   const [relaunching, setRelaunching] = useState(false);
+  const [autoFilling, setAutoFilling] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [browserHealth, setBrowserHealth] = useState<{ running: boolean; logTail: string | null } | null>(null);
 
@@ -154,6 +156,21 @@ export function RemoteBrowserPage({
     }
   };
 
+  const handleAutoFill = async () => {
+    if (!selectedId) return;
+    setAutoFilling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.autoFillNoVncLogin(selectedId);
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutoFilling(false);
+    }
+  };
+
   const handleSaveSession = async () => {
     if (!selectedId) return;
     setSavingSession(true);
@@ -238,6 +255,21 @@ export function RemoteBrowserPage({
         >
           <Play className="h-3.5 w-3.5" />
           Connect Browser
+        </button>
+
+        <button
+          type="button"
+          disabled={!selectedId || !novncEnabled || autoFilling || !selectedAccount?.hasSavedCredentials}
+          onClick={() => void handleAutoFill()}
+          title={
+            selectedAccount?.hasSavedCredentials
+              ? `Auto-fill login using saved encrypted credentials (${selectedAccount.savedCredentialEmail ?? ''})`
+              : 'Save optional email & password under Accounts → Edit first'
+          }
+          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45"
+        >
+          {autoFilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+          Auto-Fill &amp; Sign In
         </button>
 
         <button

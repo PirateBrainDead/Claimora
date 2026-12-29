@@ -80,6 +80,16 @@ if [[ "${NOVNC_ENABLED}" == "true" ]]; then
     sleep 0.25
   done
 
+  # Keep Fluxbox locked to 1 workspace so Chromium never hides on Workspace 3/4
+  mkdir -p "${CONFIG_DIR}/.fluxbox"
+  cat >"${CONFIG_DIR}/.fluxbox/init" <<FBEOF
+session.screen0.workspaces: 1
+session.screen0.workspaceNames: Claimora,
+session.screen0.toolbar.visible: true
+session.screen0.toolbar.placement: BottomCenter
+FBEOF
+  chown -R "${PUID}:${PGID}" "${CONFIG_DIR}/.fluxbox"
+
   gosu "${USER_NAME}:${GROUP_NAME}" fluxbox &
   sleep 0.5
   gosu "${USER_NAME}:${GROUP_NAME}" x11vnc -display :99 -nopw -forever -shared -rfbport 5900 -listen 127.0.0.1 &

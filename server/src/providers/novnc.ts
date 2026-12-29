@@ -283,4 +283,113 @@ export class NoVncManager {
       message: 'Did not find an Epic authorization code yet. Make sure you are signed in to Epic Games inside the Remote Browser, then click "Save Signed-In Session" again (or paste the code shown in the browser).',
     };
   }
+
+  /**
+   * Auto-fills the Epic or Steam login form inside the noVNC Chromium browser using
+   * locally stored encrypted credentials. Stops cleanly if CAPTCHA/2FA appears so the
+   * user completes it interactively and clicks "Save Signed-In Session".
+   */
+  async autoFillLogin(
+    provider: AccountRecord['provider'],
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; message: string }> {
+    if (!this.cfg.novncEnabled) {
+      return { ok: false, message: 'noVNC is disabled in this container.' };
+    }
+    const target = await this.getPageTarget();
+    if (!target?.webSocketDebuggerUrl) {
+      return { ok: false, message: 'Chromium is not currently running inside noVNC. Click Relaunch Browser first.' };
+    }
+
+    const loginUrl =
+      provider === 'epic'
+        ? 'https://www.epicgames.com/id/login'
+        : provider === 'steam'
+          ? 'https://store.steampowered.com/login/'
+          : null;
+    if (!loginUrl) return { ok: false, message: `Auto-fill not supported for provider ${provider}.` };
+
+    // Only navigate if not already on the provider login domain
+    if (!target.url.includes(provider === 'epic' ? 'epicgames.com' : 'steampowered.com')) {
+      await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: loginUrl });
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+
+    const safeEmail = JSON.stringify(email);
+    const safePassword = JSON.stringify(password);
+
+    const fillScript =
+      provider === 'epic'
+        ? `(async () => {
+            const wait = (ms) => new Promise(r => setTimeout(r, ms));
+            const setVal = (el, val) => {
+              const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+              proto?.set?.call(el, val);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            const emailInput = document.querySelector('#email, input[type="email"], input[name="email"]');
+            if (emailInput) {
+              setVal(emailInput, ${safeEmail});
+              await wait(250);
+              const cont = document.querySelector('#continue, button[type="submit"]');
+              if (cont && !document.querySelector('#password, input[type="password"]')) {
+                cont.click();
+                await wait(1800);
+              }
+            }
+            const passInput = document.querySelector('#password, input[type="password"], input[name="password"]');
+            if (passInput) {
+              setVal(passInput, ${safePassword});
+              await wait(300);
+              const signIn = document.querySelector('#sign-in, button[type="submit"]');
+              if (signIn) signIn.click();
+              return 'submitted';
+            }
+            return 'email_step';
+          })()`
+        : `(async () => {
+            const setVal = (el, val) => {
+              const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+              proto?.set?.call(el, val);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            const inputs = Array.from(document.querySelectorAll('input'));
+            const userEl = inputs.find(i => i.type === 'text' && !i.hidden);
+            const passEl = inputs.find(i => i.type === 'password');
+            if (userEl && passEl) {
+              setVal(userEl, ${safeEmail});
+              setVal(passEl, ${safePassword});
+              const btn = document.querySelector('button[type="submit"]');
+              if (btn) btn.click();
+              return 'submitted';
+            }
+            return 'not_found';
+          })()`;
+
+    const res = await this.sendCdpCommand<{ result?: { value?: string } }>(
+      target.webSocketDebuggerUrl,
+      'Runtime.evaluate',
+      { expression: fillScript, awaitPromise: true, returnByValue: true }
+    );
+    const state = res?.result?.value;
+    if (state === 'submitted') {
+      return {
+        ok: true,
+        message: 'Credentials filled & submitted! Complete any CAPTCHA/2FA inside noVNC, then click "Save Signed-In Session".',
+      };
+    }
+    if (state === 'email_step') {
+      return {
+        ok: true,
+        message: 'Email filled! Wait for the password field (or click Continue), then click "Auto-Fill & Sign In" again if needed.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Could not detect the login inputs on the current page. Click Quick Go → Epic/Steam Login and try again.',
+    };
+  }
 }

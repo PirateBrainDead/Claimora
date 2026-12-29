@@ -43,8 +43,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       novnc \
       websockify \
       chromium \
+      chromium-sandbox \
       xclip \
       xdotool \
+    && if [ -f /usr/lib/chromium/chrome-sandbox ]; then chmod 4755 /usr/lib/chromium/chrome-sandbox; fi \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

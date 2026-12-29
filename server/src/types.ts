@@ -112,6 +112,8 @@ export interface AccountRecord {
   } | null;
   sessionDir: string;
   gameCount: number;
+  hasSavedCredentials?: boolean;
+  savedCredentialEmail?: string | null;
   createdAt: string;
   updatedAt: string;
 }

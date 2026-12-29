@@ -39,6 +39,8 @@ export interface AccountRecord {
   } | null;
   sessionDir: string;
   gameCount: number;
+  hasSavedCredentials?: boolean;
+  savedCredentialEmail?: string | null;
   locked?: boolean;
   steamGuardChallenge?: SteamGuardChallengeState | null;
   createdAt: string;

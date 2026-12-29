@@ -32,6 +32,11 @@ export function AccountModal({
   const [overrideEnabled, setOverrideEnabled] = useState(account?.scheduleOverride?.enabled ?? false);
   const [overrideTime, setOverrideTime] = useState(account?.scheduleOverride?.dailyTime ?? '10:00');
 
+  // Optional encrypted auto-fill credentials (stored separately in AES-256-GCM vault)
+  const [credEmail, setCredEmail] = useState(account?.savedCredentialEmail ?? '');
+  const [credPassword, setCredPassword] = useState('');
+  const [hasSavedCreds, setHasSavedCreds] = useState(Boolean(account?.hasSavedCredentials));
+
   // Auth flows
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -66,7 +71,7 @@ export function AccountModal({
         : null;
 
       if (mode === 'create') {
-        await api.createAccount({
+        const res = await api.createAccount({
           provider,
           label: label.trim(),
           identity: identity.trim() || null,
@@ -74,6 +79,9 @@ export function AccountModal({
           dryRun,
           claimSettings,
         });
+        if (credEmail.trim() && credPassword) {
+          await api.saveAccountCredentials(res.account.id, credEmail.trim(), credPassword);
+        }
       } else if (account) {
         await api.updateAccount(account.id, {
           label: label.trim(),
@@ -83,7 +91,11 @@ export function AccountModal({
           claimSettings,
           scheduleOverride,
         });
+        if (credEmail.trim() && credPassword) {
+          await api.saveAccountCredentials(account.id, credEmail.trim(), credPassword);
+        }
       }
+      setCredPassword('');
       onSaved();
       onClose();
     } catch (err) {
@@ -273,6 +285,46 @@ export function AccountModal({
                   <Toggle checked={includeDlc} onChange={setIncludeDlc} label="Claim DLC & add-ons" />
                   <Toggle checked={includeBeta} onChange={setIncludeBeta} label="Include beta / playtests" />
                   <Toggle checked={includeLoot} onChange={setIncludeLoot} label="Include in-game loot" />
+                </div>
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-indigo-500/20 bg-[#080b12]/70 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-indigo-200">Optional: Encrypted Auto-Sign-In Credentials</div>
+                  {hasSavedCreds && account && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.clearAccountCredentials(account.id);
+                        setHasSavedCreds(false);
+                        setCredEmail('');
+                        onSaved();
+                      }}
+                      className="text-[11px] font-medium text-rose-300 hover:underline"
+                    >
+                      Remove saved
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Optional. Stored encrypted with AES-256-GCM + HKDF for one-click <strong>Auto-Fill &amp; Sign In</strong> inside Remote Browser (noVNC). Leave blank to only use OAuth tokens.
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    value={credEmail}
+                    onChange={(e) => setCredEmail(e.target.value)}
+                    placeholder="Login email / username"
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-500"
+                  />
+                  <input
+                    type="password"
+                    value={credPassword}
+                    onChange={(e) => setCredPassword(e.target.value)}
+                    placeholder={hasSavedCreds ? '•••••••• (saved — enter to replace)' : 'Password (encrypted)'}
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-500"
+                  />
                 </div>
               </div>
 

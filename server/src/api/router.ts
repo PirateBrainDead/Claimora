@@ -153,10 +153,38 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
     const provider = req.query.provider as ProviderId | undefined;
     const list = deps.accounts.list(provider ? { provider } : undefined).map((a) => ({
       ...a,
+      ...deps.accounts.getCredentialMeta(a.id),
       locked: deps.claimEngine.isAccountLocked(a.id),
       steamGuardChallenge: a.provider === 'steam' ? deps.steamProvider.getPendingChallenge(a.id) : null,
     }));
     res.json({ accounts: list });
+  });
+
+  // Optional encrypted login credentials (stored separately under HKDF creds:<accountId>)
+  router.post('/accounts/:id/credentials', (req, res) => {
+    const account = deps.accounts.getById(req.params.id);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    const schema = z.object({
+      email: z.string().min(1).max(200),
+      password: z.string().min(1).max(300),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Email/username and password are required' });
+      return;
+    }
+    deps.accounts.saveLoginCredentials(account.id, parsed.data.email, parsed.data.password);
+    logger.info('accounts', `Saved encrypted login credentials for "${account.label}"`, { accountId: account.id });
+    res.json({ saved: true, ...deps.accounts.getCredentialMeta(account.id) });
+  });
+
+  router.delete('/accounts/:id/credentials', (req, res) => {
+    deps.accounts.clearLoginCredentials(req.params.id);
+    logger.info('accounts', `Removed saved login credentials for account ${req.params.id}`, { accountId: req.params.id });
+    res.json({ deleted: true, hasSavedCredentials: false, savedCredentialEmail: null });
   });
 
   router.post('/accounts', (req, res) => {
@@ -421,6 +449,32 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Auto-fill login form inside noVNC using optional saved encrypted credentials
+  router.post('/novnc/autofill', async (req, res) => {
+    const schema = z.object({ accountId: z.string().min(1) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'accountId is required' });
+      return;
+    }
+    const account = deps.accounts.getById(parsed.data.accountId);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    const creds = deps.accounts.loadLoginCredentials(account.id);
+    if (!creds) {
+      res.status(400).json({ error: 'No saved login credentials for this account. Open Accounts → Edit to save encrypted email & password.' });
+      return;
+    }
+    try {
+      const result = await deps.novnc.autoFillLogin(account.provider, creds.email, creds.password);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 

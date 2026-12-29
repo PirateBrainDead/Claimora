@@ -49,6 +49,18 @@ export const api = {
   updateAccount: (id: string, patch: Partial<AccountRecord>) =>
     request<{ account: AccountRecord }>(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteAccount: (id: string) => request<{ deleted: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
+  saveAccountCredentials: (id: string, email: string, password: string) =>
+    request<{ saved: boolean; hasSavedCredentials: boolean; savedCredentialEmail: string | null }>(`/api/accounts/${id}/credentials`, {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  clearAccountCredentials: (id: string) =>
+    request<{ deleted: boolean }>(`/api/accounts/${id}/credentials`, { method: 'DELETE' }),
+  autoFillNoVncLogin: (accountId: string) =>
+    request<{ ok: boolean; message: string }>('/api/novnc/autofill', {
+      method: 'POST',
+      body: JSON.stringify({ accountId }),
+    }),
   refreshAccountLibrary: (id: string) =>
     request<{ synced: number; account: AccountRecord }>(`/api/accounts/${id}/refresh-library`, { method: 'POST' }),
 
