@@ -298,18 +298,67 @@ export function AccountModal({
           ) : account?.provider === 'epic' ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3.5 text-xs text-indigo-100">
-                Claimora uses Epic OAuth device authorization and stores only encrypted refresh tokens (AES-256-GCM). No password is ever stored.
+                Sign in with your own browser (or the Remote Browser noVNC tab) and paste either the <code className="font-mono">authorizationCode</code> or the entire JSON response. Claimora encrypts the resulting tokens with AES-256-GCM and never stores passwords.
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-slate-700/80 bg-[#080b12]/80 p-3.5">
+                <div className="text-xs font-semibold text-slate-100">Recommended: Authorization Code Flow</div>
+                <ol className="list-decimal space-y-1 pl-4 text-[11px] text-slate-400">
+                  <li>
+                    <a
+                      href="https://www.epicgames.com/id/api/redirect?clientId=34a02cf8f4414e29b15921876da36f9a&responseType=code"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-indigo-300 hover:underline"
+                    >
+                      Open Epic Authorization Page <ExternalLink className="h-3 w-3" />
+                    </a>{' '}
+                    (sign in if prompted).
+                  </li>
+                  <li>Copy the entire JSON output (or just the <code className="font-mono">authorizationCode</code> value).</li>
+                  <li>Paste it below and click <strong>Connect & Save</strong>.</li>
+                </ol>
+                <div className="flex gap-2 pt-1">
+                  <input
+                    value={epicAuthCode}
+                    onChange={(e) => setEpicAuthCode(e.target.value)}
+                    placeholder='Paste code or {"authorizationCode":"..."}'
+                    className="flex-1 rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !epicAuthCode.trim()}
+                    onClick={() => completeEpic('authorization_code', epicAuthCode)}
+                    className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    Connect & Save
+                  </button>
+                </div>
               </div>
 
               <button
                 type="button"
-                disabled={busy}
-                onClick={startEpicDeviceAuth}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-400 disabled:opacity-50"
+                onClick={() => {
+                  onClose();
+                  onOpenBrowser(account.id);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-400"
               >
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
-                Start Epic Device Authorization
+                <Monitor className="h-4 w-4" />
+                One-Click Sign In via Remote Browser (noVNC)
               </button>
+
+              <div className="border-t border-slate-800 pt-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={startEpicDeviceAuth}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 disabled:opacity-50"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                  Try Legacy Device Authorization Flow
+                </button>
+              </div>
 
               {epicChallenge && (
                 <div className="space-y-3 rounded-xl border border-slate-700 bg-[#080b12] p-3.5">
@@ -333,38 +382,6 @@ export function AccountModal({
                   </button>
                 </div>
               )}
-
-              <div className="space-y-2 border-t border-slate-800 pt-3">
-                <label className="block text-xs font-medium text-slate-400">Or paste an Epic OAuth authorization code</label>
-                <div className="flex gap-2">
-                  <input
-                    value={epicAuthCode}
-                    onChange={(e) => setEpicAuthCode(e.target.value)}
-                    placeholder="authorization_code"
-                    className="flex-1 rounded-lg border border-slate-700 bg-[#080b12] px-3 py-2 font-mono text-xs text-slate-100"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || !epicAuthCode.trim()}
-                    onClick={() => completeEpic('authorization_code', epicAuthCode)}
-                    className="rounded-lg bg-slate-700 px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-600 disabled:opacity-50"
-                  >
-                    Link
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenBrowser(account.id);
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/70 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/40"
-              >
-                <Monitor className="h-3.5 w-3.5 text-cyan-300" />
-                Fallback: Open Isolated Remote Browser (noVNC)
-              </button>
             </div>
           ) : (
             <div className="space-y-4">

@@ -138,6 +138,18 @@ export const api = {
   startNoVncSession: (accountId: string) =>
     request<{ session: NoVncSessionRecord }>('/api/novnc/sessions', { method: 'POST', body: JSON.stringify({ accountId }) }),
   stopNoVncSession: (id: string) => request<{ stopped: boolean }>(`/api/novnc/sessions/${id}`, { method: 'DELETE' }),
+  getNoVncClipboard: () => request<{ text: string }>('/api/novnc/clipboard'),
+  setNoVncClipboard: (text: string) =>
+    request<{ copied: boolean }>('/api/novnc/clipboard', { method: 'POST', body: JSON.stringify({ text }) }),
+  typeInNoVnc: (text: string, mode: 'paste' | 'type' = 'type') =>
+    request<{ sent: boolean }>('/api/novnc/type', { method: 'POST', body: JSON.stringify({ text, mode }) }),
+  navigateNoVnc: (url: string) =>
+    request<{ navigated: boolean; method: string }>('/api/novnc/navigate', { method: 'POST', body: JSON.stringify({ url }) }),
+  captureNoVncSession: (accountId: string) =>
+    request<{ saved: boolean; result: { valid: boolean; message: string }; account: AccountRecord }>('/api/novnc/capture', {
+      method: 'POST',
+      body: JSON.stringify({ accountId }),
+    }),
 
   getSettings: () =>
     request<{

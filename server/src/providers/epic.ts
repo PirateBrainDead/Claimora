@@ -4,6 +4,9 @@ import type { AccountService } from '../services/accountService.js';
 import type { AccountRecord } from '../types.js';
 import type { ClaimAttemptResult, ClaimProvider, ClaimableOffer, SessionValidationResult } from './types.js';
 
+export const EPIC_CLIENT_ID = '34a02cf8f4414e29b15921876da36f9a';
+export const EPIC_AUTH_REDIRECT_URL = `https://www.epicgames.com/id/api/redirect?clientId=${EPIC_CLIENT_ID}&responseType=code`;
+
 // Public Epic Games launcher OAuth client credentials (non-user-secret public client identifier)
 const EPIC_LAUNCHER_BASIC_AUTH = 'Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=';
 const EPIC_OAUTH_TOKEN_URL = 'https://account-public-service-prod.ol.epicgames.com/account/api/oauth/token';
@@ -139,10 +142,18 @@ export class EpicProvider implements ClaimProvider {
       },
       body: new URLSearchParams({ grant_type: 'client_credentials' }),
     });
+    const clientTokenText = await clientTokenRes.text();
     if (!clientTokenRes.ok) {
-      throw new Error(`Epic client token request failed (HTTP ${clientTokenRes.status})`);
+      let detail = `HTTP ${clientTokenRes.status}`;
+      try {
+        const parsed = JSON.parse(clientTokenText);
+        if (parsed?.errorMessage) detail += `: ${parsed.errorMessage}`;
+      } catch {
+        // non-JSON response
+      }
+      throw new Error(`Epic client token request failed (${detail})`);
     }
-    const clientToken = (await clientTokenRes.json()) as { access_token: string };
+    const clientToken = JSON.parse(clientTokenText) as { access_token: string };
 
     const deviceRes = await fetch(EPIC_DEVICE_AUTH_URL, {
       method: 'POST',
@@ -153,10 +164,21 @@ export class EpicProvider implements ClaimProvider {
       },
       body: new URLSearchParams({ prompt: 'login' }),
     });
+    const deviceText = await deviceRes.text();
     if (!deviceRes.ok) {
-      throw new Error(`Epic device authorization request failed (HTTP ${deviceRes.status})`);
+      let detail = `HTTP ${deviceRes.status}`;
+      try {
+        const parsed = JSON.parse(deviceText);
+        if (parsed?.errorMessage) detail += `: ${parsed.errorMessage}`;
+        else if (parsed?.error) detail += `: ${parsed.error}`;
+      } catch {
+        // non-JSON response
+      }
+      throw new Error(
+        `Epic device authorization rejected (${detail}). Epic disables device flow for the Launcher client — use the "Authorization Code" button below or sign in inside Remote Browser (noVNC) and click "Save Signed-In Session".`
+      );
     }
-    const data = (await deviceRes.json()) as any;
+    const data = JSON.parse(deviceText) as any;
     return {
       deviceCode: data.device_code,
       userCode: data.user_code,
@@ -168,12 +190,35 @@ export class EpicProvider implements ClaimProvider {
   }
 
   /**
+   * Accepts either a raw authorization code OR the full JSON snippet returned by
+   * https://www.epicgames.com/id/api/redirect?clientId=...&responseType=code
+   */
+  public extractAuthCode(input: string): string {
+    const trimmed = input.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { authorizationCode?: string; code?: string };
+        if (parsed.authorizationCode) return parsed.authorizationCode.trim();
+        if (parsed.code) return parsed.code.trim();
+      } catch {
+        // Fall through to regex check
+      }
+    }
+    const jsonMatch = /"authorizationCode"\s*:\s*"([^"]+)"/i.exec(trimmed);
+    if (jsonMatch) return jsonMatch[1].trim();
+    const qsMatch = /[?&]code=([a-zA-Z0-9_-]+)/.exec(trimmed);
+    if (qsMatch) return qsMatch[1].trim();
+    return trimmed;
+  }
+
+  /**
    * Completes an Epic OAuth device_code or authorization_code exchange and stores tokens encrypted.
    */
-  async completeOAuthCode(accountId: string, grantType: 'device_code' | 'authorization_code', code: string): Promise<SessionValidationResult> {
+  async completeOAuthCode(accountId: string, grantType: 'device_code' | 'authorization_code', rawCode: string): Promise<SessionValidationResult> {
+    const code = grantType === 'authorization_code' ? this.extractAuthCode(rawCode) : rawCode.trim();
     const body = new URLSearchParams({ grant_type: grantType });
-    if (grantType === 'device_code') body.set('device_code', code.trim());
-    else body.set('code', code.trim());
+    if (grantType === 'device_code') body.set('device_code', code);
+    else body.set('code', code);
 
     const res = await fetch(EPIC_OAUTH_TOKEN_URL, {
       method: 'POST',

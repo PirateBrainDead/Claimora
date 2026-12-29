@@ -1,19 +1,48 @@
 import { useState, useEffect } from 'react';
-import { Monitor, Play, Square, ExternalLink, Info } from 'lucide-react';
+import {
+  Monitor,
+  Play,
+  Square,
+  ExternalLink,
+  Info,
+  ClipboardCopy,
+  ClipboardPaste,
+  Keyboard,
+  Save,
+  KeyRound,
+  CheckCircle2,
+  Loader2,
+  Globe,
+} from 'lucide-react';
 import { api } from '../api';
 import type { AccountRecord, NoVncSessionRecord } from '../types';
+
+const EPIC_REDIRECT_URL = 'https://www.epicgames.com/id/api/redirect?clientId=34a02cf8f4414e29b15921876da36f9a&responseType=code';
 
 export function RemoteBrowserPage({
   accounts,
   initialAccountId,
+  onAccountLinked,
 }: {
   accounts: AccountRecord[];
   initialAccountId?: string | null;
+  onAccountLinked?: () => void;
 }) {
   const [selectedId, setSelectedId] = useState(initialAccountId || accounts[0]?.id || '');
   const [novncEnabled, setNovncEnabled] = useState(false);
   const [session, setSession] = useState<NoVncSessionRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Copy/Paste Clipboard Bar state
+  const [clipText, setClipText] = useState('');
+  const [busyClip, setBusyClip] = useState(false);
+
+  // Save Session / Manual Auth Code state
+  const [savingSession, setSavingSession] = useState(false);
+  const [manualCode, setManualCode] = useState('');
+
+  const selectedAccount = accounts.find((a) => a.id === selectedId) ?? null;
 
   useEffect(() => {
     void api.getNoVncStatus().then((st) => {
@@ -31,6 +60,7 @@ export function RemoteBrowserPage({
   const handleLaunch = async () => {
     if (!selectedId) return;
     setError(null);
+    setNotice(null);
     try {
       const res = await api.startNoVncSession(selectedId);
       setSession(res.session);
@@ -45,20 +75,122 @@ export function RemoteBrowserPage({
     setSession(null);
   };
 
+  const handleSendClipboard = async (mode: 'clipboard' | 'paste' | 'type') => {
+    if (!clipText) return;
+    setBusyClip(true);
+    setError(null);
+    try {
+      if (mode === 'clipboard') {
+        await api.setNoVncClipboard(clipText);
+        setNotice('Copied text to remote browser clipboard. Click an input in noVNC and press Ctrl+V.');
+      } else if (mode === 'paste') {
+        await api.typeInNoVnc(clipText, 'paste');
+        setNotice('Sent text and pressed Ctrl+V in remote browser.');
+      } else {
+        await api.typeInNoVnc(clipText, 'type');
+        setNotice('Typed text directly into focused field in remote browser.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyClip(false);
+    }
+  };
+
+  const handlePullClipboard = async () => {
+    setBusyClip(true);
+    setError(null);
+    try {
+      const res = await api.getNoVncClipboard();
+      setClipText(res.text);
+      if (res.text && navigator.clipboard) {
+        await navigator.clipboard.writeText(res.text).catch(() => {});
+      }
+      setNotice(res.text ? 'Pulled text from remote browser clipboard!' : 'Remote browser clipboard is currently empty.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyClip(false);
+    }
+  };
+
+  const handleNavigate = async (url: string, label: string) => {
+    setError(null);
+    try {
+      await api.navigateNoVnc(url);
+      setNotice(`Navigated remote browser to ${label}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveSession = async () => {
+    if (!selectedId) return;
+    setSavingSession(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.captureNoVncSession(selectedId);
+      if (res.saved) {
+        setNotice(res.result.message || 'Account signed-in session saved and encrypted in vault!');
+        onAccountLinked?.();
+      } else {
+        setError(res.result.message || 'Could not save session yet.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSession(false);
+    }
+  };
+
+  const handleLinkManualCode = async () => {
+    if (!selectedAccount || !manualCode.trim()) return;
+    setSavingSession(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.completeEpicOAuth(selectedAccount.id, 'authorization_code', manualCode.trim());
+      if (res.result.valid) {
+        setManualCode('');
+        setNotice(`Connected ${selectedAccount.label}! Tokens encrypted and stored in vault.`);
+        onAccountLinked?.();
+      } else {
+        setError(res.result.message);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSession(false);
+    }
+  };
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-white">Remote Browser (noVNC Fallback)</h2>
-        <p className="text-sm text-slate-400">
-          Use an isolated per-account Chromium session for interactive Epic Games or Steam login, Steam Guard, or CAPTCHA challenges.
-        </p>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-bold text-white">Remote Browser (noVNC Fallback)</h2>
+          <p className="text-sm text-slate-400">
+            Sign in interactively inside the sandboxed non-root Chromium session, then click <strong>Save Signed-In Session</strong> to store encrypted tokens.
+          </p>
+        </div>
+        <span
+          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+            novncEnabled
+              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+              : 'border-slate-700 bg-slate-800 text-slate-400'
+          }`}
+        >
+          {novncEnabled ? 'noVNC Ready' : 'noVNC Disabled'}
+        </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
+      {/* Top Account & Action Controls */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-slate-800/90 bg-[#0f1522] p-3.5">
         <select
           value={selectedId}
           onChange={(e) => setSelectedId(e.target.value)}
-          className="min-w-[220px] rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-xs text-slate-100"
+          className="min-w-[200px] rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-xs text-slate-100"
         >
           <option value="">Select an account...</option>
           {accounts.map((a) => (
@@ -72,36 +204,111 @@ export function RemoteBrowserPage({
           type="button"
           disabled={!selectedId}
           onClick={handleLaunch}
-          className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
         >
           <Play className="h-3.5 w-3.5" />
-          Launch Isolated Session
+          Connect Browser
+        </button>
+
+        <button
+          type="button"
+          disabled={!selectedId || !novncEnabled || savingSession}
+          onClick={() => void handleSaveSession()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-950/40 hover:bg-emerald-400 disabled:opacity-50"
+        >
+          {savingSession ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+          Save Signed-In Session
         </button>
 
         {session?.status === 'active' && (
           <button
             type="button"
             onClick={handleStop}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300"
+            className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300"
           >
             <Square className="h-3.5 w-3.5" />
-            Stop Session
+            Disconnect
           </button>
         )}
-
-        <span
-          className={`ml-auto rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-            novncEnabled
-              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-              : 'border-slate-700 bg-slate-800 text-slate-400'
-          }`}
-        >
-          {novncEnabled ? 'noVNC Ready' : 'noVNC Disabled'}
-        </span>
       </div>
 
+      {/* Quick Navigation + Copy/Paste Clipboard Bar */}
+      {novncEnabled && (
+        <div className="space-y-3 rounded-2xl border border-slate-800/90 bg-[#0f1522] p-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">
+              <Globe className="h-3.5 w-3.5" /> Quick Go:
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleNavigate('https://store.epicgames.com/en-US/login', 'Epic Login')}
+              className="rounded-lg border border-slate-700 bg-[#080b12] px-2.5 py-1 text-[11px] text-slate-200 hover:border-indigo-400/50"
+            >
+              Epic Login
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleNavigate(EPIC_REDIRECT_URL, 'Epic Auth Code')}
+              className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/20"
+            >
+              Open Epic Auth Code
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleNavigate('https://store.steampowered.com/login/', 'Steam Login')}
+              className="rounded-lg border border-slate-700 bg-[#080b12] px-2.5 py-1 text-[11px] text-slate-200 hover:border-sky-400/50"
+            >
+              Steam Login
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={clipText}
+              onChange={(e) => setClipText(e.target.value)}
+              placeholder="Paste password, email, 2FA code, or URL here to send into VNC..."
+              className="min-w-[240px] flex-1 rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+            />
+            <button
+              type="button"
+              disabled={busyClip || !clipText}
+              onClick={() => void handleSendClipboard('clipboard')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <ClipboardCopy className="h-3.5 w-3.5" />
+              To Clipboard
+            </button>
+            <button
+              type="button"
+              disabled={busyClip || !clipText}
+              onClick={() => void handleSendClipboard('type')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+              Type into Browser
+            </button>
+            <button
+              type="button"
+              disabled={busyClip}
+              onClick={() => void handlePullClipboard()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              Copy from Browser
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback Banners */}
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">{error}</div>
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">{error}</div>
+      )}
+      {notice && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          {notice}
+        </div>
       )}
 
       {!novncEnabled && (
@@ -110,15 +317,13 @@ export function RemoteBrowserPage({
           <div className="space-y-1">
             <div className="font-semibold">Optional Interactive Browser Mode</div>
             <p className="text-indigo-200/85">
-              Set <code className="rounded bg-black/30 px-1 font-mono">NOVNC_ENABLED=true</code> in your Unraid Community Applications template or Docker environment to enable embedded Xvfb + x11vnc + noVNC + Chromium on port <code className="font-mono">6080</code>.
-            </p>
-            <p className="text-indigo-200/75">
-              Each account gets its own isolated browser profile directory under <code className="font-mono">/config/sessions/&lt;provider&gt;/&lt;accountId&gt;</code>.
+              Set <code className="rounded bg-black/30 px-1 font-mono">NOVNC_ENABLED=true</code> in your Unraid template or Docker environment to enable the sandboxed Xvfb + x11vnc + noVNC + Chromium desktop on port <code className="font-mono">6080</code>.
             </p>
           </div>
         </div>
       )}
 
+      {/* noVNC Viewport */}
       {session?.status === 'active' && session.url ? (
         <div className="overflow-hidden rounded-2xl border border-slate-700 bg-black">
           <div className="flex items-center justify-between border-b border-slate-800 bg-[#0f1522] px-4 py-2 text-xs">
@@ -132,15 +337,41 @@ export function RemoteBrowserPage({
               Open fullscreen <ExternalLink className="h-3 w-3" />
             </a>
           </div>
-          <iframe src={session.url} title="Claimora noVNC" className="h-[620px] w-full border-0" />
+          <iframe src={session.url} title="Claimora noVNC" className="h-[600px] w-full border-0" />
         </div>
       ) : (
-        <div className="flex h-72 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-[#0f1522]/40 text-center">
+        <div className="flex h-64 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-[#0f1522]/40 text-center">
           <Monitor className="h-9 w-9 text-slate-600" />
-          <p className="mt-3 text-sm font-medium text-slate-300">No active remote browser session</p>
+          <p className="mt-3 text-sm font-medium text-slate-300">No active remote browser view</p>
           <p className="mt-1 max-w-md text-xs text-slate-500">
-            {session?.message || 'Select an account and launch a session to handle interactive store logins, Steam Guard challenges, or checkout confirmation manually.'}
+            Select an account and click <strong>Connect Browser</strong>. Once signed in, press <strong>Save Signed-In Session</strong> to store encrypted tokens.
           </p>
+        </div>
+      )}
+
+      {/* Manual Fallback for Epic Auth Code / Full JSON */}
+      {selectedAccount?.provider === 'epic' && (
+        <div className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
+          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-200">
+            <KeyRound className="h-3.5 w-3.5 text-indigo-400" />
+            Manual Fallback: Paste Epic Authorization Code or Full JSON
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={manualCode}
+              onChange={(e) => setManualCode(e.target.value)}
+              placeholder='Paste code or {"authorizationCode":"..."}'
+              className="min-w-[240px] flex-1 rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 font-mono text-xs text-slate-100"
+            />
+            <button
+              type="button"
+              disabled={savingSession || !manualCode.trim()}
+              onClick={() => void handleLinkManualCode()}
+              className="rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+            >
+              Link & Save
+            </button>
+          </div>
         </div>
       )}
     </div>

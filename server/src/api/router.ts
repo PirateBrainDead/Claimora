@@ -355,6 +355,109 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
     res.json({ stopped: ok });
   });
 
+  // Bidirectional clipboard bar & typing helpers for noVNC
+  router.get('/novnc/clipboard', async (_req, res) => {
+    try {
+      const text = await deps.novnc.getClipboard();
+      res.json({ text });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/novnc/clipboard', async (req, res) => {
+    const schema = z.object({ text: z.string() });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'text string is required' });
+      return;
+    }
+    try {
+      await deps.novnc.setClipboard(parsed.data.text);
+      res.json({ copied: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/novnc/type', async (req, res) => {
+    const schema = z.object({
+      text: z.string(),
+      mode: z.enum(['paste', 'type']).default('type'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'text is required' });
+      return;
+    }
+    try {
+      await deps.novnc.pasteOrType(parsed.data.text, parsed.data.mode);
+      res.json({ sent: true, mode: parsed.data.mode });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/novnc/navigate', async (req, res) => {
+    const schema = z.object({ url: z.string().url() });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valid URL is required' });
+      return;
+    }
+    try {
+      const result = await deps.novnc.navigateBrowser(parsed.data.url);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // One-click "Save Signed-In Session" capture from the noVNC Chromium browser
+  router.post('/novnc/capture', async (req, res) => {
+    const schema = z.object({ accountId: z.string().min(1) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'accountId is required' });
+      return;
+    }
+    const account = deps.accounts.getById(parsed.data.accountId);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    if (account.provider === 'epic') {
+      try {
+        const cap = await deps.novnc.captureEpicAuthorizationCode();
+        if (!cap.ok || !cap.code) {
+          res.status(400).json({ error: cap.message });
+          return;
+        }
+        const linked = await deps.epicProvider.completeOAuthCode(account.id, 'authorization_code', cap.code);
+        res.status(linked.valid ? 200 : 400).json({
+          saved: linked.valid,
+          result: linked,
+          account: deps.accounts.getById(account.id),
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
+    // Steam: interactive profile persisted at /config/sessions/interactive
+    deps.accounts.setAuthState(
+      account.id,
+      'pending',
+      'Interactive Steam browser profile saved. Use Steam Guard login or import a refresh token to enable automated claiming.'
+    );
+    res.json({
+      saved: true,
+      result: { valid: true, message: 'Steam browser profile saved. For automated claiming, link your refresh token on the Accounts page.' },
+      account: deps.accounts.getById(account.id),
+    });
+  });
+
   // ---- Claim Engine Jobs ----
   router.post('/jobs/run', async (req, res) => {
     const schema = z.object({

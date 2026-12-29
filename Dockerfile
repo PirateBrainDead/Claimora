@@ -26,10 +26,12 @@ ENV NODE_ENV=production \
     PUID=99 \
     PGID=100 \
     NOVNC_ENABLED=false \
-    NOVNC_PORT=6080
+    NOVNC_PORT=6080 \
+    DISPLAY=:99
 
 # Install timezone data, gosu (PUID/PGID drop), curl (healthcheck),
-# and optional lightweight noVNC desktop stack (Xvfb + x11vnc + fluxbox + novnc + websockify + chromium)
+# optional lightweight noVNC desktop stack (Xvfb + x11vnc + fluxbox + novnc + websockify + chromium),
+# and xclip + xdotool for bidirectional copy/paste bar & URL quick-navigation
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
@@ -41,6 +43,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       novnc \
       websockify \
       chromium \
+      xclip \
+      xdotool \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -293,7 +293,13 @@ export default function App() {
 
             {page === 'activity' && <ActivityPage liveLogs={liveLogs} />}
 
-            {page === 'browser' && <RemoteBrowserPage accounts={accounts} initialAccountId={browserAccountId} />}
+            {page === 'browser' && (
+              <RemoteBrowserPage
+                accounts={accounts}
+                initialAccountId={browserAccountId}
+                onAccountLinked={() => void refreshAll()}
+              />
+            )}
 
             {page === 'settings' && <SettingsPage onSaved={() => void refreshAll()} />}
           </div>

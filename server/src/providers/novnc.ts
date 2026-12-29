@@ -1,8 +1,23 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { AppConfig } from '../config.js';
 import { logger } from '../logger.js';
 import type { AccountRecord, NoVncSessionRecord } from '../types.js';
+import { EPIC_AUTH_REDIRECT_URL } from './epic.js';
+
+const execFileAsync = promisify(execFile);
+const CDP_BASE = 'http://127.0.0.1:9222';
+const X_ENV = { ...process.env, DISPLAY: process.env.DISPLAY || ':99' };
+
+interface CdpTarget {
+  id: string;
+  type: string;
+  url: string;
+  title?: string;
+  webSocketDebuggerUrl?: string;
+}
 
 export class NoVncManager {
   private sessions = new Map<string, NoVncSessionRecord>();
@@ -23,7 +38,6 @@ export class NoVncManager {
   }
 
   startSession(account: AccountRecord, reqHost?: string): NoVncSessionRecord {
-    // Ensure isolated per-account browser profile directory exists
     fs.mkdirSync(account.sessionDir, { recursive: true });
 
     const targetUrl =
@@ -66,7 +80,7 @@ export class NoVncManager {
       status: 'active',
       url: vncUrl,
       targetUrl,
-      message: `Isolated browser profile ready at ${account.sessionDir}. Navigate to ${targetUrl} inside noVNC to complete sign-in.`,
+      message: `Connected to remote browser. After signing in, click "Save Signed-In Session" below.`,
       startedAt: now.toISOString(),
       expiresAt,
     };
@@ -87,5 +101,142 @@ export class NoVncManager {
 
   listSessions(): NoVncSessionRecord[] {
     return Array.from(this.sessions.values()).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  // ---- Bidirectional Clipboard & Input Helpers (xclip + xdotool) ----
+
+  async setClipboard(text: string): Promise<void> {
+    if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
+    await new Promise<void>((resolve, reject) => {
+      const proc = execFile('xclip', ['-selection', 'clipboard', '-in'], { env: X_ENV }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+      proc.stdin?.end(text, 'utf8');
+    });
+  }
+
+  async getClipboard(): Promise<string> {
+    if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
+    try {
+      const { stdout } = await execFileAsync('xclip', ['-selection', 'clipboard', '-out'], { env: X_ENV });
+      return stdout;
+    } catch {
+      return '';
+    }
+  }
+
+  async pasteOrType(text: string, mode: 'paste' | 'type'): Promise<void> {
+    if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
+    if (mode === 'paste') {
+      await this.setClipboard(text);
+      await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: X_ENV });
+      return;
+    }
+    await execFileAsync('xdotool', ['type', '--clearmodifiers', '--delay', '12', '--', text], { env: X_ENV });
+  }
+
+  // ---- CDP Browser Navigation & One-Click Session Capture ----
+
+  private async getPageTarget(): Promise<CdpTarget | null> {
+    try {
+      const res = await fetch(`${CDP_BASE}/json/list`, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) return null;
+      const list = (await res.json()) as CdpTarget[];
+      return list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async sendCdpCommand<T = any>(wsUrl: string, method: string, params?: Record<string, unknown>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const id = 1;
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(new Error(`CDP timeout on ${method}`));
+      }, 10_000);
+
+      ws.addEventListener('open', () => {
+        ws.send(JSON.stringify({ id, method, params: params ?? {} }));
+      });
+      ws.addEventListener('message', (event) => {
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (msg.id === id) {
+            clearTimeout(timer);
+            ws.close();
+            if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+            else resolve(msg.result as T);
+          }
+        } catch (err) {
+          clearTimeout(timer);
+          ws.close();
+          reject(err);
+        }
+      });
+      ws.addEventListener('error', (err) => {
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error('CDP WebSocket error'));
+      });
+    });
+  }
+
+  async navigateBrowser(url: string): Promise<{ navigated: boolean; method: string }> {
+    if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
+    const target = await this.getPageTarget();
+    if (target?.webSocketDebuggerUrl) {
+      await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url });
+      return { navigated: true, method: 'cdp' };
+    }
+    // Fallback to xdotool address-bar shortcut if CDP is unavailable
+    await this.setClipboard(url);
+    await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+l'], { env: X_ENV });
+    await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: X_ENV });
+    await execFileAsync('xdotool', ['key', '--clearmodifiers', 'Return'], { env: X_ENV });
+    return { navigated: true, method: 'xdotool' };
+  }
+
+  /**
+   * Captures the Epic Games OAuth authorizationCode from the signed-in Chromium browser
+   * via loopback CDP (no password stored, respects interactive login/CAPTCHA completely).
+   */
+  async captureEpicAuthorizationCode(): Promise<{ ok: boolean; code?: string; message: string }> {
+    if (!this.cfg.novncEnabled) {
+      return { ok: false, message: 'noVNC is disabled in this container.' };
+    }
+    const target = await this.getPageTarget();
+    if (!target?.webSocketDebuggerUrl) {
+      return {
+        ok: false,
+        message: 'Browser debugging port (127.0.0.1:9222) not reachable. Click "Open Epic Auth Code" above and paste the authorizationCode manually.',
+      };
+    }
+
+    // Navigate the signed-in tab to Epic's OAuth redirect endpoint and read the JSON response
+    await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: EPIC_AUTH_REDIRECT_URL });
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const evalRes = await this.sendCdpCommand<{ result?: { value?: string } }>(
+      target.webSocketDebuggerUrl,
+      'Runtime.evaluate',
+      { expression: 'document.body ? document.body.innerText : ""', returnByValue: true }
+    );
+    const bodyText = evalRes?.result?.value ?? '';
+    try {
+      const parsed = JSON.parse(bodyText) as { authorizationCode?: string; errorCode?: string };
+      if (parsed.authorizationCode) {
+        return { ok: true, code: parsed.authorizationCode, message: 'Captured Epic authorization code from signed-in browser!' };
+      }
+    } catch {
+      const m = /"authorizationCode"\s*:\s*"([^"]+)"/i.exec(bodyText);
+      if (m) return { ok: true, code: m[1], message: 'Captured Epic authorization code from signed-in browser!' };
+    }
+
+    return {
+      ok: false,
+      message: 'Did not find an Epic authorization code yet. Make sure you are signed in to Epic Games inside the Remote Browser, then click "Save Signed-In Session" again (or paste the code shown in the browser).',
+    };
   }
 }
