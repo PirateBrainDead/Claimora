@@ -7,7 +7,7 @@ export function normalizeTitle(raw: string): string {
       return m;
     })
     .replace(/\[[^\]]*(steam|epic|gog|ps4|ps5|xbox|pc|key|free|dlc|giveaway|indiegala|humble|ubisoft|beta)[^\]]*\]/gi, ' ')
-    .replace(/\((steam|epic|gog|ps4|ps5|xbox|pc|key|free|dlc|giveaway|standard edition|base game|complete)\)/gi, ' ')
+    .replace(/\((game|steam|epic|gog|ps4|ps5|xbox|pc|key|free|dlc|beta|loot|other|giveaway|standard edition|base game|complete)\)/gi, ' ')
     .replace(/['’`]/g, '')
     .replace(/[:\-–—_\/|]+/g, ' ')
     .replace(/[^a-z0-9\s]/g, '')

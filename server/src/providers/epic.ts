@@ -296,8 +296,11 @@ export class EpicProvider implements ClaimProvider {
     };
   }
 
-  private async refreshSession(accountId: string, session: EpicSecretSession): Promise<EpicSecretSession | null> {
-    if (!session.refreshToken) return null;
+  private async refreshSession(
+    accountId: string,
+    session: EpicSecretSession
+  ): Promise<{ session: EpicSecretSession | null; permanent: boolean }> {
+    if (!session.refreshToken) return { session: null, permanent: true };
     try {
       const res = await fetch(EPIC_OAUTH_TOKEN_URL, {
         method: 'POST',
@@ -311,7 +314,10 @@ export class EpicProvider implements ClaimProvider {
           refresh_token: session.refreshToken,
         }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        // 400/401 means refresh token itself is revoked/expired; 5xx/429 are transient
+        return { session: null, permanent: res.status === 400 || res.status === 401 };
+      }
       const data = (await res.json()) as any;
       const updated: EpicSecretSession = {
         accessToken: data.access_token,
@@ -322,10 +328,12 @@ export class EpicProvider implements ClaimProvider {
         displayName: data.displayName || session.displayName,
       };
       this.accounts.saveSecret(accountId, updated);
-      return updated;
+      return { session: updated, permanent: false };
     } catch (err) {
-      logger.warn('epic', `Epic token refresh failed: ${err instanceof Error ? err.message : String(err)}`, { accountId });
-      return null;
+      logger.warn('epic', `Epic token refresh network error (transient): ${err instanceof Error ? err.message : String(err)}`, {
+        accountId,
+      });
+      return { session: null, permanent: false };
     }
   }
 
@@ -335,18 +343,20 @@ export class EpicProvider implements ClaimProvider {
       return {
         valid: false,
         status: 'reauth_required',
-        message: 'No saved Epic session. Connect using OAuth Device Auth or noVNC browser login.',
+        message: 'No saved Epic session. Connect using Authorization Code or Remote Browser (noVNC).',
       };
     }
 
     const expiresMs = Date.parse(session.expiresAt);
     if (Number.isNaN(expiresMs) || expiresMs - Date.now() < 5 * 60_000) {
-      const refreshed = await this.refreshSession(account.id, session);
+      const { session: refreshed, permanent } = await this.refreshSession(account.id, session);
       if (!refreshed) {
         return {
           valid: false,
-          status: 'expired',
-          message: 'Epic session expired and could not be refreshed automatically. Click Reconnect.',
+          status: permanent ? 'expired' : 'error',
+          message: permanent
+            ? 'Epic session expired and could not be refreshed automatically. Click Reconnect.'
+            : 'Temporary network error refreshing Epic session. Will retry on next run.',
         };
       }
       return {
@@ -381,18 +391,8 @@ export class EpicProvider implements ClaimProvider {
       };
     }
 
-    // Epic Games Store checkout requires anti-bot verification on web purchase endpoints.
-    // We respect Epic's store protections and never bypass CAPTCHAs: check ownership via library first,
-    // and direct users to the official claim URL or optional noVNC interactive browser session when checkout is gated.
-    const owned = await this.fetchLibrary(account).catch(() => []);
-    const isAlreadyOwned = owned.some(
-      (g) => g.externalId === offer.externalIds?.epicOfferId || g.normalizedTitle === offer.normalizedTitle
-    );
-    if (isAlreadyOwned) {
-      return { outcome: 'already_owned', reason: 'Already owned in Epic library' };
-    }
-
-    // Best-effort claim via the user's already-signed-in Remote Browser (no CAPTCHA bypass)
+    // ClaimEngine already checks claimed_entitlements & owned_games before invoking claimOffer(),
+    // so avoid hammering Epic's multi-page library-service API once per offer.
     if (this.novnc?.isAvailable()) {
       const browserRes = await this.novnc.claimEpicOfferViaBrowser(offer.claimUrl, account);
       return {
@@ -492,7 +492,7 @@ export class EpicProvider implements ClaimProvider {
     // Silently refresh token if expired or expiring soon
     const expMs = Date.parse(session.expiresAt);
     if (Number.isNaN(expMs) || expMs - Date.now() < 5 * 60_000) {
-      const refreshed = await this.refreshSession(account.id, session);
+      const { session: refreshed } = await this.refreshSession(account.id, session);
       if (refreshed) session = refreshed;
     }
 

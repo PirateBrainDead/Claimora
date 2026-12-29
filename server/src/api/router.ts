@@ -65,6 +65,87 @@ const createAccountSchema = z.object({
 
 const updateAccountSchema = createAccountSchema.partial().omit({ provider: true });
 
+const contentFilterSchema = z
+  .object({
+    includeFullGames: z.boolean().optional(),
+    includeDlc: z.boolean().optional(),
+    includeBeta: z.boolean().optional(),
+    includeLoot: z.boolean().optional(),
+  })
+  .strict();
+
+const updateSettingsSchema = z
+  .object({
+    schedule: z
+      .object({
+        runOnStart: z.boolean().optional(),
+        startDelaySeconds: z.number().int().min(0).max(3600).optional(),
+        mode: z.enum(['daily', 'cron', 'disabled']).optional(),
+        dailyTime: z.string().regex(/^\d{1,2}:\d{2}$/).optional(),
+        cronExpression: z.string().max(120).optional(),
+        timezone: z.string().min(1).max(80).optional(),
+      })
+      .strict()
+      .optional(),
+    claimEngine: z
+      .object({
+        globalConcurrency: z.number().int().min(1).max(10).optional(),
+        perProviderConcurrency: z
+          .object({
+            epic: z.number().int().min(1).max(5).optional(),
+            steam: z.number().int().min(1).max(5).optional(),
+            mock: z.number().int().min(1).max(10).optional(),
+          })
+          .strict()
+          .optional(),
+        minDelayMs: z.number().int().min(0).max(60000).optional(),
+        maxDelayMs: z.number().int().min(0).max(120000).optional(),
+        maxRetries: z.number().int().min(0).max(10).optional(),
+        retryBaseDelayMs: z.number().int().min(100).max(30000).optional(),
+        globalRateLimitPerMinute: z.number().int().min(1).max(240).optional(),
+        perAccountRateLimitPerMinute: z.number().int().min(1).max(120).optional(),
+        defaultDryRunForNewAccounts: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    filters: z
+      .object({
+        includeFullGames: z.boolean().optional(),
+        includeDlc: z.boolean().optional(),
+        includeBeta: z.boolean().optional(),
+        includeLoot: z.boolean().optional(),
+        excludedStores: z.array(z.string().max(60)).optional(),
+        excludedSources: z.array(z.string().max(60)).optional(),
+        minRemainingMinutes: z.number().int().min(0).max(10080).optional(),
+        regionFilter: z.string().max(32).optional(),
+        platformFilter: z.array(z.string().max(32)).optional(),
+      })
+      .strict()
+      .optional(),
+    providerFilters: z
+      .object({
+        epic: contentFilterSchema.optional(),
+        steam: contentFilterSchema.optional(),
+      })
+      .strict()
+      .optional(),
+    discovery: z
+      .object({
+        refreshIntervalMinutes: z.number().int().min(15).max(1440).optional(),
+        enabledSources: z.record(z.string(), z.boolean()).optional(),
+        showExpiredOffers: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    ui: z
+      .object({
+        defaultLibraryView: z.enum(['grid', 'list']).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 export function createApiRouter(deps: ApiDependencies): express.Router {
   const router = express.Router();
 
@@ -439,10 +520,15 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
   });
 
   router.post('/novnc/navigate', async (req, res) => {
-    const schema = z.object({ url: z.string().url() });
+    const schema = z.object({
+      url: z
+        .string()
+        .url()
+        .refine((u) => /^https?:\/\//i.test(u), 'Only http:// and https:// URLs are allowed'),
+    });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Valid URL is required' });
+      res.status(400).json({ error: 'Valid http(s) URL is required' });
       return;
     }
     try {
@@ -722,7 +808,12 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
   });
 
   router.put('/settings', (req, res) => {
-    const updated = deps.settings.update(req.body ?? {});
+    const parsed = updateSettingsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid settings payload', details: parsed.error.flatten() });
+      return;
+    }
+    const updated = deps.settings.update(parsed.data as any);
     deps.scheduler.reload();
     logger.info('settings', 'Updated Claimora configuration and reloaded scheduler');
     res.json({ settings: updated, nextScheduledRunAt: deps.scheduler.getNextRunAt() });

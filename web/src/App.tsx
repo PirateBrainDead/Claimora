@@ -13,9 +13,17 @@ import { RemoteBrowserPage } from './pages/RemoteBrowser';
 import { SettingsPage } from './pages/Settings';
 import { AccountModal } from './components/AccountModal';
 
+const VALID_PAGES: NavPageId[] = ['dashboard', 'freegames', 'library', 'accounts', 'activity', 'browser', 'settings'];
+
+function readHashPage(): NavPageId {
+  const hash = window.location.hash.replace(/^#\/?/, '').split('?')[0] as NavPageId;
+  return VALID_PAGES.includes(hash) ? hash : 'dashboard';
+}
+
 export default function App() {
-  const [page, setPage] = useState<NavPageId>('dashboard');
+  const [page, setPage] = useState<NavPageId>(() => readHashPage());
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<AccountRecord | null>(null);
 
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [accounts, setAccounts] = useState<AccountRecord[]>([]);
@@ -76,11 +84,22 @@ export default function App() {
     return () => es.close();
   }, []);
 
+  // Sync browser back/forward navigation with hash routing
+  useEffect(() => {
+    const onHash = () => setPage(readHashPage());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
   const navigate = useCallback((nextPage: string, opts?: { accountId?: string }) => {
-    setPage(nextPage as NavPageId);
-    if (nextPage === 'library') {
+    const target = VALID_PAGES.includes(nextPage as NavPageId) ? (nextPage as NavPageId) : 'dashboard';
+    setPage(target);
+    if (window.location.hash !== `#${target}`) {
+      window.location.hash = target;
+    }
+    if (target === 'library') {
       setSelectedLibraryAccountId(opts?.accountId ?? 'overview');
-    } else if (opts?.accountId && nextPage === 'browser') {
+    } else if (opts?.accountId && target === 'browser') {
       setBrowserAccountId(opts.accountId);
     }
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -119,8 +138,14 @@ export default function App() {
     }
   };
 
-  const handleDeleteAccount = async (acc: AccountRecord) => {
-    if (!window.confirm(`Remove "${acc.label}" and its encrypted session from Claimora?`)) return;
+  const handleDeleteAccount = (acc: AccountRecord) => {
+    setPendingDelete(acc);
+  };
+
+  const confirmDeleteAccount = async () => {
+    if (!pendingDelete) return;
+    const acc = pendingDelete;
+    setPendingDelete(null);
     try {
       await api.deleteAccount(acc.id);
       showToast('ok', `Deleted account "${acc.label}"`);
@@ -221,6 +246,36 @@ export default function App() {
           onSaved={() => void refreshAll()}
           onOpenBrowser={(accountId) => navigate('browser', { accountId })}
         />
+      )}
+
+      {pendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPendingDelete(null);
+          }}
+        >
+          <div className="vault-elevated w-full max-w-sm rounded-3xl p-6 shadow-2xl">
+            <h3 className="font-display text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Delete account?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              This removes <strong>{pendingDelete.label}</strong>, its encrypted session tokens, optional saved login credentials, and isolated browser profile from Claimora.
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setPendingDelete(null)} className="vault-btn-ghost rounded-full px-4 py-2 text-xs font-medium">
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDeleteAccount()}
+                className="rounded-full bg-rose-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-400"
+              >
+                Delete Account
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && (

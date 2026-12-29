@@ -102,7 +102,27 @@ export class ClaimEngine {
     private readonly library: LibraryService,
     private readonly settings: SettingsService,
     private readonly registry: ProviderRegistry
-  ) {}
+  ) {
+    this.recoverOrphanedJobs();
+  }
+
+  /**
+   * Marks any claim jobs left in 'running' state by a crash/restart as failed cleanly.
+   */
+  public recoverOrphanedJobs(): number {
+    const now = new Date().toISOString();
+    const info = this.db.raw
+      .prepare(
+        `UPDATE claim_jobs SET status = 'failed', finished_at = ?, summary = 'Interrupted by container restart'
+         WHERE status = 'running'`
+      )
+      .run(now);
+    const changes = Number(info.changes ?? 0);
+    if (changes > 0) {
+      logger.warn('claimEngine', `Recovered ${changes} orphaned running job(s) from previous shutdown`);
+    }
+    return changes;
+  }
 
   isAccountLocked(accountId: string): boolean {
     return this.accountLocks.has(accountId);
@@ -205,10 +225,19 @@ export class ClaimEngine {
       .run(accountId, provider, offer.offerId, offer.title, status, new Date().toISOString());
   }
 
-  private isOwnedInLibrary(accountId: string, normalizedTitle: string): boolean {
+  private isOwnedInLibrary(accountId: string, offer: ClaimableOffer): boolean {
+    const extId = offer.externalIds?.epicOfferId || offer.externalIds?.steamAppId;
+    if (extId) {
+      const byId = this.db.raw
+        .prepare('SELECT 1 FROM owned_games WHERE account_id = ? AND LOWER(store) = LOWER(?) AND external_id = ? LIMIT 1')
+        .get(accountId, offer.store, extId);
+      if (byId) return true;
+    }
     const row = this.db.raw
-      .prepare('SELECT 1 FROM owned_games WHERE account_id = ? AND normalized_title = ? LIMIT 1')
-      .get(accountId, normalizedTitle);
+      .prepare(
+        'SELECT 1 FROM owned_games WHERE account_id = ? AND LOWER(store) = LOWER(?) AND normalized_title = ? AND content_type = ? LIMIT 1'
+      )
+      .get(accountId, offer.store, offer.normalizedTitle, offer.contentType);
     return row !== undefined;
   }
 
@@ -415,8 +444,8 @@ export class ClaimEngine {
             continue;
           }
 
-          // Library ownership check
-          if (this.isOwnedInLibrary(account.id, offer.normalizedTitle)) {
+          // Library ownership check (scoped by store + externalId or store + normalizedTitle + contentType)
+          if (this.isOwnedInLibrary(account.id, offer)) {
             this.recordLedgerEntry(account.id, account.provider, offer, 'already_owned');
             this.recordResult(jobId, account, offer, 'already_owned', 'Already owned in account library', null, effectiveDryRun);
             alreadyOwnedCount++;

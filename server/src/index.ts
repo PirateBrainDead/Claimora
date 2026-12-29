@@ -70,8 +70,32 @@ async function main() {
   scheduler.setDiscoveryCallback(() => discovery.refreshAll());
 
   const app = express();
-  app.use(cors());
+  // Same-origin by default; allow explicit CORS origin only when CLAIMORA_CORS_ORIGIN is configured
+  const corsOrigin = process.env.CLAIMORA_CORS_ORIGIN?.trim();
+  if (corsOrigin) {
+    app.use(cors({ origin: corsOrigin.split(',').map((s) => s.trim()), credentials: true }));
+  }
   app.use(express.json({ limit: '1mb' }));
+
+  // Optional Basic Auth guard when CLAIMORA_ADMIN_PASSWORD is set (/api/health stays open for Docker healthcheck)
+  const adminPassword = process.env.CLAIMORA_ADMIN_PASSWORD?.trim();
+  const adminUser = process.env.CLAIMORA_ADMIN_USER?.trim() || 'admin';
+  if (adminPassword) {
+    app.use((req, res, next) => {
+      if (req.path === '/api/health') return next();
+      const header = req.headers.authorization;
+      if (header?.startsWith('Basic ')) {
+        const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+        const idx = decoded.indexOf(':');
+        if (idx >= 0 && decoded.slice(0, idx) === adminUser && decoded.slice(idx + 1) === adminPassword) {
+          return next();
+        }
+      }
+      res.setHeader('WWW-Authenticate', 'Basic realm="Claimora"');
+      res.status(401).json({ error: 'Authentication required' });
+    });
+    logger.info('boot', `HTTP Basic Auth enabled (user="${adminUser}")`);
+  }
 
   app.use(
     '/api',
@@ -105,6 +129,14 @@ async function main() {
       },
     });
     scheduler.start();
+    // Prune stale cached cover art (>30 days old) on boot & once per day
+    const pruned = imageCache.pruneOldEntries();
+    if (pruned > 0) logger.info('imageCache', `Pruned ${pruned} stale cached cover image(s)`);
+    const pruneTimer = setInterval(() => {
+      const count = imageCache.pruneOldEntries();
+      if (count > 0) logger.info('imageCache', `Pruned ${count} stale cached cover image(s)`);
+    }, 24 * 60 * 60 * 1000);
+    pruneTimer.unref();
     // Kick off initial non-blocking free game discovery refresh
     void discovery.refreshAll();
   });

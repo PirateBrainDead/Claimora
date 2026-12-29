@@ -36,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       gosu \
+      tini \
       tzdata \
       xvfb \
       x11vnc \
@@ -70,4 +71,4 @@ EXPOSE 3621 3721
 HEALTHCHECK --interval=30s --timeout=10s --start-period=25s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

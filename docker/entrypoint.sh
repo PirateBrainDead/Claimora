@@ -19,9 +19,12 @@ if ! getent passwd "${PUID}" >/dev/null 2>&1; then
 fi
 USER_NAME="$(getent passwd "${PUID}" | cut -d: -f1)"
 
-# Ensure persistent directory hierarchy
+# Ensure persistent directory hierarchy; only chown when ownership mismatches to keep restarts fast
 mkdir -p "${CONFIG_DIR}" "${CONFIG_DIR}/sessions" "${CONFIG_DIR}/sessions/interactive" "${CONFIG_DIR}/cache/images"
-chown -R "${PUID}:${PGID}" "${CONFIG_DIR}"
+CURRENT_OWNER="$(stat -c '%u:%g' "${CONFIG_DIR}" 2>/dev/null || echo '')"
+if [[ "${CURRENT_OWNER}" != "${PUID}:${PGID}" ]]; then
+  chown -R "${PUID}:${PGID}" "${CONFIG_DIR}"
+fi
 
 # Configure timezone if present
 if [[ -n "${TZ:-}" && -f "/usr/share/zoneinfo/${TZ}" ]]; then

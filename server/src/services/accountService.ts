@@ -249,42 +249,73 @@ export class AccountService {
   /**
    * Optional user-supplied login email & password encrypted separately with its own HKDF context
    * for interactive Remote Browser auto-fill (never logged, never returned over API).
+   * Stores non-secret login_email in a dedicated column so GET /api/accounts never decrypts on poll.
    */
   saveLoginCredentials(accountId: string, email: string, password: string): void {
+    const cleanEmail = email.trim();
     const encrypted = this.vault.encryptJson(
-      { email: email.trim(), password, savedAt: new Date().toISOString() },
+      { email: cleanEmail, password, savedAt: new Date().toISOString() },
       `creds:${accountId}`
     );
     const now = new Date().toISOString();
     this.db.raw
       .prepare(
-        `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+        `INSERT INTO account_credentials (account_id, login_email, encrypted_blob, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(account_id) DO UPDATE SET
+           login_email = excluded.login_email,
+           encrypted_blob = excluded.encrypted_blob,
+           updated_at = excluded.updated_at`
       )
-      .run(`creds:${accountId}`, encrypted, now);
+      .run(accountId, cleanEmail, encrypted, now);
+    // Clean up any legacy entry in settings table
+    this.db.raw.prepare('DELETE FROM settings WHERE key = ?').run(`creds:${accountId}`);
   }
 
   loadLoginCredentials(accountId: string): { email: string; password: string } | null {
     const row = this.db.raw
+      .prepare('SELECT encrypted_blob FROM account_credentials WHERE account_id = ?')
+      .get(accountId) as { encrypted_blob: string } | undefined;
+    if (row) {
+      try {
+        return this.vault.decryptJson<{ email: string; password: string }>(row.encrypted_blob, `creds:${accountId}`);
+      } catch {
+        return null;
+      }
+    }
+    // One-time transparent fallback/migration for legacy settings-table entries
+    const legacy = this.db.raw
       .prepare('SELECT value_json FROM settings WHERE key = ?')
       .get(`creds:${accountId}`) as { value_json: string } | undefined;
-    if (!row) return null;
+    if (!legacy) return null;
     try {
-      return this.vault.decryptJson<{ email: string; password: string }>(row.value_json, `creds:${accountId}`);
+      const creds = this.vault.decryptJson<{ email: string; password: string }>(legacy.value_json, `creds:${accountId}`);
+      this.saveLoginCredentials(accountId, creds.email, creds.password);
+      return creds;
     } catch {
       return null;
     }
   }
 
   clearLoginCredentials(accountId: string): void {
+    this.db.raw.prepare('DELETE FROM account_credentials WHERE account_id = ?').run(accountId);
     this.db.raw.prepare('DELETE FROM settings WHERE key = ?').run(`creds:${accountId}`);
   }
 
   getCredentialMeta(accountId: string): { hasSavedCredentials: boolean; savedCredentialEmail: string | null } {
-    const creds = this.loadLoginCredentials(accountId);
-    return {
-      hasSavedCredentials: Boolean(creds?.email && creds?.password),
-      savedCredentialEmail: creds?.email ?? null,
-    };
+    const row = this.db.raw
+      .prepare('SELECT login_email FROM account_credentials WHERE account_id = ?')
+      .get(accountId) as { login_email: string } | undefined;
+    if (row) {
+      return { hasSavedCredentials: true, savedCredentialEmail: row.login_email };
+    }
+    // Check legacy entry once if present and migrate lazily
+    const legacy = this.db.raw
+      .prepare('SELECT 1 FROM settings WHERE key = ?')
+      .get(`creds:${accountId}`);
+    if (legacy) {
+      const creds = this.loadLoginCredentials(accountId);
+      return { hasSavedCredentials: Boolean(creds), savedCredentialEmail: creds?.email ?? null };
+    }
+    return { hasSavedCredentials: false, savedCredentialEmail: null };
   }
 }

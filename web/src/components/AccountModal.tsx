@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { X, ShieldCheck, KeyRound, Monitor, ExternalLink, Loader2 } from 'lucide-react';
 import { api } from '../api';
 import type { AccountRecord, ProviderId } from '../types';
@@ -50,6 +50,14 @@ export function AccountModal({
   const [steamGuardCode, setSteamGuardCode] = useState('');
   const [steamGuardPrompt, setSteamGuardPrompt] = useState(false);
   const [steamRefreshToken, setSteamRefreshToken] = useState('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const handleSave = async () => {
     setError(null);

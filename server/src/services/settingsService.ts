@@ -81,10 +81,12 @@ export function buildDefaultSettings(defaultTz: string): AppSettings {
   };
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function deepMerge<T extends Record<string, any>>(base: T, patch: Partial<T>): T {
   const out: any = { ...base };
   for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) continue;
+    if (FORBIDDEN_KEYS.has(k) || v === undefined) continue;
     if (v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) {
       out[k] = deepMerge(base[k], v);
     } else {

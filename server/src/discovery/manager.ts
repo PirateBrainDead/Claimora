@@ -229,6 +229,14 @@ export class DiscoveryManager {
           const [left, right] = [p.leftCanonicalId, p.rightCanonicalId].sort();
           insertReview.run(`rev_${crypto.createHash('sha1').update(`${left}|${right}`).digest('hex').slice(0, 12)}`, left, right, p.similarityScore, p.reason, now);
         }
+
+        // Expire stale open-ended offers that disappeared from all upstream feeds for >48h
+        if (groups.length > 0) {
+          const staleCutoff = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+          this.db.raw
+            .prepare(`UPDATE canonical_offers SET status = 'expired' WHERE ends_at IS NULL AND last_seen_at < ? AND status != 'expired'`)
+            .run(staleCutoff);
+        }
       });
 
       this.lastRefreshAt = now;

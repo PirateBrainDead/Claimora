@@ -24,8 +24,27 @@ export class NoVncManager {
   private sessions = new Map<string, NoVncSessionRecord>();
   private activeAccountId: string | null = null;
   private activeProfileDir: string | null = null;
+  private browserLockChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly cfg: AppConfig) {}
+
+  /**
+   * Serializes access to the single Chromium instance so background claims and
+   * interactive Remote Browser switches never kill each other mid-flow.
+   */
+  public async withBrowserLock<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const prev = this.browserLockChain;
+    this.browserLockChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
 
   isAvailable(): boolean {
     return this.cfg.novncEnabled;
@@ -488,10 +507,11 @@ export class NoVncManager {
         errorCode: 'MANUAL_CLAIM_REQUIRED',
       };
     }
-    if (account) {
-      await this.ensureAccountProfile(account, claimUrl).catch(() => false);
-    }
-    const target = await this.getPageTarget();
+    return this.withBrowserLock(async () => {
+      if (account) {
+        await this.ensureAccountProfile(account, claimUrl).catch(() => false);
+      }
+      const target = await this.getPageTarget();
     if (!target?.webSocketDebuggerUrl) {
       return {
         outcome: 'skipped',
@@ -606,5 +626,6 @@ export class NoVncManager {
           errorCode: 'MANUAL_CLAIM_REQUIRED',
         };
     }
+    });
   }
 }

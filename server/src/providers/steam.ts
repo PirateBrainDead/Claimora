@@ -22,8 +22,6 @@ export interface SteamGuardChallengeState {
   createdAt: string;
 }
 
-const STEAM_FREE_SPECIALS_URL =
-  'https://store.steampowered.com/api/featuredcategories/?cc=us&l=en';
 const STEAM_SEARCH_FREE_URL =
   'https://store.steampowered.com/search/results/?query&maxprice=free&specials=1&infinite=1&cc=us&l=en';
 
@@ -241,16 +239,27 @@ export class SteamProvider implements ClaimProvider {
     this.activeClients.set(account.id, client);
 
     return new Promise((resolve) => {
-      const timeout = setTimeout(() => resolve(null), 25_000);
+      const timeout = setTimeout(() => {
+        this.activeClients.delete(account.id);
+        resolve(null);
+      }, 25_000);
       client.once('loggedOn', () => {
         clearTimeout(timeout);
         resolve(client);
+      });
+      client.on('disconnected', () => {
+        if (this.activeClients.get(account.id) === client) {
+          this.activeClients.delete(account.id);
+        }
       });
       client.once('refreshToken', (token: string) => {
         this.accounts.saveSecret(account.id, { ...secret, refreshToken: token, savedAt: new Date().toISOString() });
       });
       client.once('error', () => {
         clearTimeout(timeout);
+        if (this.activeClients.get(account.id) === client) {
+          this.activeClients.delete(account.id);
+        }
         resolve(null);
       });
       client.logOn({
@@ -308,13 +317,23 @@ export class SteamProvider implements ClaimProvider {
 
     try {
       // Best-effort native Steam free-package claiming via requestFreeLicense
-      await new Promise<void>((resolve, reject) => {
-        client.requestFreeLicense([appId], (err: Error | null) => {
+      const granted = await new Promise<{ packages: number[]; apps: number[] }>((resolve, reject) => {
+        client.requestFreeLicense([appId], (err: Error | null, grantedPackageIds?: number[], grantedAppIds?: number[]) => {
           if (err) reject(err);
-          else resolve();
+          else resolve({ packages: grantedPackageIds ?? [], apps: grantedAppIds ?? [] });
         });
       });
-      return { outcome: 'claimed', reason: `Requested Steam free license for appId ${appId} (best-effort)` };
+      if (granted.packages.length === 0 && granted.apps.length === 0) {
+        return {
+          outcome: 'skipped',
+          reason: `Steam did not grant a new license for appId ${appId} (may already be owned, region-locked, or require store checkout).`,
+          errorCode: 'UNAVAILABLE',
+        };
+      }
+      return {
+        outcome: 'claimed',
+        reason: `Granted Steam license for appId ${appId} (packages: ${granted.packages.join(', ') || 'none'})`,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/rate|limit|429/i.test(msg)) {
@@ -334,30 +353,25 @@ export class SteamProvider implements ClaimProvider {
 
   async fetchLibrary(account: AccountRecord) {
     const client = await this.ensureClient(account);
-    if (!client) return [];
-
-    try {
-      const owned = await client.getUserOwnedApps(client.steamID!, {
-        includePlayedFreeGames: true,
-        includeFreeSub: false,
-      });
-      return (owned.apps ?? []).map((app) => ({
-        externalId: String(app.appid),
-        title: app.name || `Steam App ${app.appid}`,
-        normalizedTitle: normalizeTitle(app.name || `Steam App ${app.appid}`),
-        store: 'Steam',
-        platform: 'pc',
-        contentType: 'game' as const,
-        coverUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${app.appid}/header.jpg`,
-        storeUrl: `https://store.steampowered.com/app/${app.appid}`,
-        acquiredAt: null,
-        metadata: { playtimeForever: app.playtime_forever ?? 0 },
-      }));
-    } catch (err) {
-      logger.warn('steam', `Steam owned apps sync failed: ${err instanceof Error ? err.message : String(err)}`, {
-        accountId: account.id,
-      });
-      return [];
+    if (!client) {
+      throw new Error('Could not establish Steam session from saved refresh token. Reconnect with Steam Guard.');
     }
+
+    const owned = await client.getUserOwnedApps(client.steamID!, {
+      includePlayedFreeGames: true,
+      includeFreeSub: false,
+    });
+    return (owned.apps ?? []).map((app) => ({
+      externalId: String(app.appid),
+      title: app.name || `Steam App ${app.appid}`,
+      normalizedTitle: normalizeTitle(app.name || `Steam App ${app.appid}`),
+      store: 'Steam',
+      platform: 'pc',
+      contentType: 'game' as const,
+      coverUrl: `https://cdn.cloudflare.steamstatic.com/steam/apps/${app.appid}/header.jpg`,
+      storeUrl: `https://store.steampowered.com/app/${app.appid}`,
+      acquiredAt: null,
+      metadata: { playtimeForever: app.playtime_forever ?? 0 },
+    }));
   }
 }

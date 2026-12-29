@@ -1,6 +1,7 @@
 import { classifyContentType, cleanDisplayTitle, computeOfferStatus, extractBaseGameTitle, normalizeTitle } from '../normalize.js';
 import type { DiscoveryAdapter } from '../types.js';
 import type { DiscoverySourceId, NormalizedOffer } from '../../types.js';
+import { fetchGamerPowerAllCached, parseGamerPowerDate } from './gamerpower.js';
 
 async function safeFetchText(url: string, userAgent: string, timeoutMs = 12000): Promise<string> {
   const controller = new AbortController();
@@ -77,7 +78,7 @@ function createPlatformFeedAdapter(opts: {
   name: string;
   storeLabel: string;
   platform: string;
-  gpPlatform: string;
+  matchPlatform: RegExp;
   storeHomeUrl: string;
   defaultEnabled?: boolean;
 }): DiscoveryAdapter {
@@ -88,32 +89,18 @@ function createPlatformFeedAdapter(opts: {
     authoritative: false,
     defaultEnabled: opts.defaultEnabled ?? true,
     async fetchOffers(userAgent: string): Promise<NormalizedOffer[]> {
-      let raw: string;
-      try {
-        const endpoint = opts.gpPlatform.includes('.')
-          ? `https://www.gamerpower.com/api/filter?platform=${encodeURIComponent(opts.gpPlatform)}`
-          : `https://www.gamerpower.com/api/giveaways?platform=${encodeURIComponent(opts.gpPlatform)}`;
-        raw = await safeFetchText(endpoint, userAgent);
-      } catch (err) {
-        // GamerPower returns HTTP 404 when a platform currently has zero active giveaways
-        if (err instanceof Error && /HTTP 404/.test(err.message)) return [];
-        throw err;
-      }
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) return [];
+      const all = await fetchGamerPowerAllCached(userAgent);
       const offers: NormalizedOffer[] = [];
-      for (const item of parsed as any[]) {
+      for (const item of all) {
         if (!item?.title || item.status === 'Expired') continue;
+        if (!opts.matchPlatform.test(String(item.platforms || ''))) continue;
         const cleanTitle = cleanDisplayTitle(
           String(item.title)
             .replace(/\s*(Key\s+)?Giveaway$/i, '')
             .replace(/\s+(Steam|Epic Games|Epic|GOG|PC|PS4|PS5|Xbox)$/i, '')
         );
         const url = item.open_giveaway_url || item.gamerpower_url || opts.storeHomeUrl;
-        const endsAt =
-          item.end_date && String(item.end_date).toUpperCase() !== 'N/A'
-            ? new Date(String(item.end_date).replace(' ', 'T') + 'Z').toISOString()
-            : null;
+        const endsAt = parseGamerPowerDate(item.end_date);
         const ct = classifyContentType(cleanTitle, item.type);
         offers.push({
           canonicalTitle: cleanTitle,
@@ -148,7 +135,7 @@ export const playstationAdapter = createPlatformFeedAdapter({
   name: 'PlayStation Store',
   storeLabel: 'PlayStation Store',
   platform: 'playstation',
-  gpPlatform: 'ps4.ps5',
+  matchPlatform: /playstation|ps4|ps5/i,
   storeHomeUrl: 'https://store.playstation.com/',
 });
 
@@ -157,7 +144,7 @@ export const xboxAdapter = createPlatformFeedAdapter({
   name: 'Xbox Store',
   storeLabel: 'Xbox Store',
   platform: 'xbox',
-  gpPlatform: 'xbox-one.xbox-series-xs',
+  matchPlatform: /xbox/i,
   storeHomeUrl: 'https://www.xbox.com/games/store',
 });
 
@@ -242,26 +229,26 @@ export const ubisoftAdapter: DiscoveryAdapter = {
   authoritative: true,
   defaultEnabled: true,
   async fetchOffers(userAgent: string): Promise<NormalizedOffer[]> {
-    const raw = await safeFetchText('https://www.gamerpower.com/api/giveaways?platform=pc', userAgent);
-    const items = JSON.parse(raw) as any[];
-    if (!Array.isArray(items)) return [];
+    const items = await fetchGamerPowerAllCached(userAgent);
     return items
-      .filter((i) => /ubisoft|uplay/i.test(`${i.platforms ?? ''} ${i.title ?? ''} ${i.open_giveaway_url ?? ''}`))
+      .filter((i) => i.status !== 'Expired' && /ubisoft|uplay/i.test(`${i.platforms ?? ''} ${i.title ?? ''} ${i.open_giveaway_url ?? ''}`))
       .map((item) => {
         const title = cleanDisplayTitle(String(item.title).replace(/\s*Giveaway$/i, ''));
+        const endsAt = parseGamerPowerDate(item.end_date);
+        const url = item.open_giveaway_url || item.gamerpower_url || 'https://store.ubisoft.com/';
         return {
           canonicalTitle: title,
           normalizedTitle: normalizeTitle(title),
           contentType: classifyContentType(title, item.type),
           store: 'Ubisoft Store',
           platform: 'pc',
-          originalUrl: item.open_giveaway_url || item.gamerpower_url,
-          claimUrl: item.open_giveaway_url || item.gamerpower_url,
+          originalUrl: url,
+          claimUrl: url,
           startsAt: null,
-          endsAt: null,
+          endsAt,
           regionRestrictions: null,
           coverUrl: item.image || item.thumbnail || null,
-          status: 'active',
+          status: computeOfferStatus(endsAt),
           sourceName: 'Ubisoft Store',
           sourceId: 'ubisoft',
           externalIds: { gamerpowerId: String(item.id) },
@@ -286,40 +273,41 @@ export const steamDbAdapter: DiscoveryAdapter = {
   authoritative: false,
   defaultEnabled: false,
   async fetchOffers(userAgent: string): Promise<NormalizedOffer[]> {
-    // Only queries Steam's free-package indicator safely via GamerPower Steam cross-ref unless configured otherwise
-    const raw = await safeFetchText('https://www.gamerpower.com/api/giveaways?platform=steam&type=game', userAgent);
-    const items = JSON.parse(raw) as any[];
-    if (!Array.isArray(items)) return [];
-    return items.slice(0, 15).map((item) => {
-      const title = cleanDisplayTitle(String(item.title).replace(/\s*\(Steam\)\s*Giveaway$/i, '').replace(/\s*Giveaway$/i, ''));
-      const url = item.open_giveaway_url || item.gamerpower_url;
-      const appMatch = /store\.steampowered\.com\/app\/(\d+)/i.exec(url || '');
-      return {
-        canonicalTitle: title,
-        normalizedTitle: normalizeTitle(title),
-        contentType: classifyContentType(title, item.type),
-        store: 'Steam',
-        platform: 'pc',
-        originalUrl: appMatch ? `https://steamdb.info/app/${appMatch[1]}/` : url,
-        claimUrl: url,
-        startsAt: null,
-        endsAt: null,
-        regionRestrictions: null,
-        coverUrl: item.image || item.thumbnail || null,
-        status: 'active',
-        sourceName: 'SteamDB',
-        sourceId: 'steamdb',
-        externalIds: {
-          gamerpowerId: String(item.id),
-          ...(appMatch ? { steamAppId: appMatch[1] } : {}),
-        },
-        worth: item.worth && item.worth !== 'N/A' ? String(item.worth) : null,
-        description: item.description ?? null,
-        instructions: item.instructions ?? null,
-        baseGameTitle: extractBaseGameTitle(title),
-        isAuthoritative: false,
-      } satisfies NormalizedOffer;
-    });
+    const items = await fetchGamerPowerAllCached(userAgent);
+    return items
+      .filter((i) => i.status !== 'Expired' && /steam/i.test(String(i.platforms ?? '')) && /game/i.test(String(i.type ?? '')))
+      .slice(0, 15)
+      .map((item) => {
+        const title = cleanDisplayTitle(String(item.title).replace(/\s*\(Steam\)\s*Giveaway$/i, '').replace(/\s*Giveaway$/i, ''));
+        const url = item.open_giveaway_url || item.gamerpower_url || 'https://steamdb.info/';
+        const appMatch = /store\.steampowered\.com\/app\/(\d+)/i.exec(url);
+        const endsAt = parseGamerPowerDate(item.end_date);
+        return {
+          canonicalTitle: title,
+          normalizedTitle: normalizeTitle(title),
+          contentType: classifyContentType(title, item.type),
+          store: 'Steam',
+          platform: 'pc',
+          originalUrl: appMatch ? `https://steamdb.info/app/${appMatch[1]}/` : url,
+          claimUrl: url,
+          startsAt: null,
+          endsAt,
+          regionRestrictions: null,
+          coverUrl: item.image || item.thumbnail || null,
+          status: computeOfferStatus(endsAt),
+          sourceName: 'SteamDB',
+          sourceId: 'steamdb',
+          externalIds: {
+            gamerpowerId: String(item.id),
+            ...(appMatch ? { steamAppId: appMatch[1] } : {}),
+          },
+          worth: item.worth && item.worth !== 'N/A' ? String(item.worth) : null,
+          description: item.description ?? null,
+          instructions: item.instructions ?? null,
+          baseGameTitle: extractBaseGameTitle(title),
+          isAuthoritative: false,
+        } satisfies NormalizedOffer;
+      });
   },
 };
 

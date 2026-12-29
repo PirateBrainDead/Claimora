@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { History, Terminal, Search, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import type { ClaimJobRecord, ClaimResultRecord, LogEntry } from '../types';
@@ -34,18 +34,20 @@ export function ActivityPage({ liveLogs }: { liveLogs: LogEntry[] }) {
     if (tab === 'logs') void loadLogs();
   }, [tab, loadLogs]);
 
-  const displayedLogs =
-    tab === 'logs'
-      ? [
-          ...liveLogs.filter(
-            (l) =>
-              (levelFilter === 'all' || l.level === levelFilter) &&
-              (!logSearch || l.message.toLowerCase().includes(logSearch.toLowerCase())) &&
-              !logs.some((existing) => existing.id === l.id)
-          ),
-          ...logs,
-        ].slice(0, 300)
-      : logs;
+  const displayedLogs = useMemo(() => {
+    if (tab !== 'logs') return logs;
+    const lowerSearch = logSearch.toLowerCase();
+    const existingIds = new Set(logs.map((e) => e.id));
+    return [
+      ...liveLogs.filter(
+        (l) =>
+          (levelFilter === 'all' || l.level === levelFilter) &&
+          (!lowerSearch || l.message.toLowerCase().includes(lowerSearch)) &&
+          !existingIds.has(l.id)
+      ),
+      ...logs,
+    ].slice(0, 300);
+  }, [tab, liveLogs, logs, levelFilter, logSearch]);
 
   useEffect(() => {
     if (autoScroll && tab === 'logs') {

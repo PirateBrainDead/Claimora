@@ -201,4 +201,17 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(id DESC);
     `,
   },
+  {
+    version: 2,
+    name: 'account_credentials_table',
+    sql: `
+      CREATE TABLE IF NOT EXISTS account_credentials (
+        account_id TEXT PRIMARY KEY,
+        login_email TEXT NOT NULL,
+        encrypted_blob TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+      );
+    `,
+  },
 ];

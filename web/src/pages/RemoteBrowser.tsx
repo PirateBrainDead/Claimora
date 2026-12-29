@@ -63,7 +63,9 @@ export function RemoteBrowserPage({
 
   useEffect(() => {
     void refreshStatus();
-    const timer = setInterval(() => void refreshStatus(), 10_000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshStatus();
+    }, 10_000);
     return () => clearInterval(timer);
   }, []);
 
