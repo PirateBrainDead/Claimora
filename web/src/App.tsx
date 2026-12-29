@@ -45,7 +45,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [liveLogs, setLiveLogs] = useState<LogEntry[]>([]);
 
-  const [selectedLibraryAccountId, setSelectedLibraryAccountId] = useState<string>('all');
+  const [selectedLibraryAccountId, setSelectedLibraryAccountId] = useState<string>('overview');
   const [browserAccountId, setBrowserAccountId] = useState<string | null>(null);
   const [modal, setModal] = useState<{ mode: 'create' | 'edit' | 'auth'; account?: AccountRecord | null } | null>(null);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -90,9 +90,10 @@ export default function App() {
   const navigate = (nextPage: string, opts?: { accountId?: string }) => {
     setPage(nextPage as PageId);
     setMobileMenuOpen(false);
-    if (opts?.accountId) {
-      if (nextPage === 'library') setSelectedLibraryAccountId(opts.accountId);
-      if (nextPage === 'browser') setBrowserAccountId(opts.accountId);
+    if (nextPage === 'library') {
+      setSelectedLibraryAccountId(opts?.accountId ?? 'overview');
+    } else if (opts?.accountId && nextPage === 'browser') {
+      setBrowserAccountId(opts.accountId);
     }
   };
 
