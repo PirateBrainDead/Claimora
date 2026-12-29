@@ -19,11 +19,40 @@ export function buildCronExpression(schedule: { mode: 'daily' | 'cron' | 'disabl
   return `${minute} ${hour} * * *`;
 }
 
+export function isValidTimezone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isValidCronExpression(expr: string, timezone = 'UTC'): boolean {
+  const safeTz = isValidTimezone(timezone) ? timezone : 'UTC';
+  try {
+    const job = new Cron(expr, { timezone: safeTz, paused: true });
+    job.stop();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildDiscoveryCronExpression(intervalMinutes: number): string {
+  const interval = Math.max(15, intervalMinutes || 60);
+  if (interval < 60) return `*/${interval} * * * *`;
+  const hours = Math.floor(interval / 60);
+  if (hours >= 24) return '0 0 * * *';
+  return `0 */${hours} * * *`;
+}
+
 export function computeNextRunIso(schedule: ScheduleSettings): string | null {
   const expr = buildCronExpression(schedule);
   if (!expr) return null;
+  const tz = isValidTimezone(schedule.timezone || 'UTC') ? schedule.timezone || 'UTC' : 'UTC';
   try {
-    const job = new Cron(expr, { timezone: schedule.timezone || 'UTC', paused: true });
+    const job = new Cron(expr, { timezone: tz, paused: true });
     const next = job.nextRun();
     job.stop();
     return next ? next.toISOString() : null;
@@ -64,15 +93,20 @@ export class ClaimScheduler {
   reload(): void {
     this.stopCronsOnly();
     const cfg = this.settings.get();
+    const rawTz = cfg.schedule.timezone || 'UTC';
+    const tz = isValidTimezone(rawTz) ? rawTz : 'UTC';
+    if (tz !== rawTz) {
+      logger.warn('scheduler', `Invalid timezone "${rawTz}"; falling back to UTC`);
+    }
     const expr = buildCronExpression(cfg.schedule);
 
     if (expr) {
       try {
-        this.mainCron = new Cron(expr, { timezone: cfg.schedule.timezone || 'UTC' }, () => {
-          logger.info('scheduler', `Executing scheduled claim run (${expr}, TZ=${cfg.schedule.timezone})`);
+        this.mainCron = new Cron(expr, { timezone: tz }, () => {
+          logger.info('scheduler', `Executing scheduled claim run (${expr}, TZ=${tz})`);
           void this.claimEngine.runJob({ trigger: 'scheduled' });
         });
-        logger.info('scheduler', `Main schedule active: "${expr}" (${cfg.schedule.timezone}), next=${this.getNextRunAt()}`);
+        logger.info('scheduler', `Main schedule active: "${expr}" (${tz}), next=${this.getNextRunAt()}`);
       } catch (err) {
         logger.error('scheduler', `Invalid cron expression "${expr}": ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -90,7 +124,7 @@ export class ClaimScheduler {
       });
       if (!accExpr) continue;
       try {
-        const job = new Cron(accExpr, { timezone: cfg.schedule.timezone || 'UTC' }, () => {
+        const job = new Cron(accExpr, { timezone: tz }, () => {
           logger.info('scheduler', `Executing override schedule for "${acc.label}" (${accExpr})`, { accountId: acc.id });
           void this.claimEngine.runJob({ trigger: 'scheduled', accountId: acc.id });
         });
@@ -103,12 +137,15 @@ export class ClaimScheduler {
     }
 
     // Discovery refresh cadence
-    const interval = Math.max(15, cfg.discovery.refreshIntervalMinutes || 60);
     if (this.discoveryFn) {
-      const discoveryExpr = interval >= 60 ? `0 */${Math.min(23, Math.floor(interval / 60))} * * *` : `*/${interval} * * * *`;
-      this.discoveryCron = new Cron(discoveryExpr, { timezone: cfg.schedule.timezone || 'UTC' }, () => {
-        void this.discoveryFn?.();
-      });
+      const discoveryExpr = buildDiscoveryCronExpression(cfg.discovery.refreshIntervalMinutes || 60);
+      try {
+        this.discoveryCron = new Cron(discoveryExpr, { timezone: tz }, () => {
+          void this.discoveryFn?.();
+        });
+      } catch (err) {
+        logger.error('scheduler', `Invalid discovery cron expression "${discoveryExpr}": ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 

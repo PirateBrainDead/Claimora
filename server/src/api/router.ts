@@ -10,7 +10,7 @@ import type { SettingsService } from '../services/settingsService.js';
 import type { AccountService } from '../services/accountService.js';
 import type { LibraryService } from '../services/libraryService.js';
 import type { ClaimEngine } from '../services/claimEngine.js';
-import type { ClaimScheduler } from '../services/scheduler.js';
+import { isValidCronExpression, isValidTimezone, type ClaimScheduler } from '../services/scheduler.js';
 import type { ImageCacheService } from '../services/imageCache.js';
 import type { DiscoveryManager } from '../discovery/manager.js';
 import type { EpicProvider } from '../providers/epic.js';
@@ -292,6 +292,13 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
       res.status(400).json({ error: 'Invalid update payload', details: parsed.error.flatten() });
       return;
     }
+    if (parsed.data.scheduleOverride?.enabled && parsed.data.scheduleOverride.mode === 'cron') {
+      const tz = deps.settings.get().schedule.timezone || 'UTC';
+      if (!isValidCronExpression(parsed.data.scheduleOverride.cronExpression.trim(), tz)) {
+        res.status(400).json({ error: `Invalid cron expression: "${parsed.data.scheduleOverride.cronExpression}"` });
+        return;
+      }
+    }
     const updated = deps.accounts.update(req.params.id, parsed.data);
     if (!updated) {
       res.status(404).json({ error: 'Account not found' });
@@ -343,8 +350,12 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
       res.status(400).json({ error: 'Provide grantType and code' });
       return;
     }
-    const result = await deps.epicProvider.completeOAuthCode(account.id, parsed.data.grantType, parsed.data.code);
-    res.status(result.valid ? 200 : 400).json({ result, account: deps.accounts.getById(account.id) });
+    try {
+      const result = await deps.epicProvider.completeOAuthCode(account.id, parsed.data.grantType, parsed.data.code);
+      res.status(result.valid ? 200 : 400).json({ result, account: deps.accounts.getById(account.id) });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   // Steam Login + Steam Guard + Refresh Token Import
@@ -364,13 +375,17 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
       res.status(400).json({ error: 'Steam accountName and password are required (password is never stored)' });
       return;
     }
-    const result = await deps.steamProvider.loginWithCredentials(
-      account.id,
-      parsed.data.accountName,
-      parsed.data.password,
-      parsed.data.authCode
-    );
-    res.json({ result, account: deps.accounts.getById(account.id) });
+    try {
+      const result = await deps.steamProvider.loginWithCredentials(
+        account.id,
+        parsed.data.accountName,
+        parsed.data.password,
+        parsed.data.authCode
+      );
+      res.json({ result, account: deps.accounts.getById(account.id) });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.post('/accounts/:id/steam/guard', (req, res) => {
@@ -580,7 +595,7 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
     }
     if (account.provider === 'epic') {
       try {
-        const cap = await deps.novnc.captureEpicAuthorizationCode();
+        const cap = await deps.novnc.captureEpicAuthorizationCode(account);
         if (!cap.ok || !cap.code) {
           res.status(400).json({ error: cap.message });
           return;
@@ -811,6 +826,18 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
     const parsed = updateSettingsSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid settings payload', details: parsed.error.flatten() });
+      return;
+    }
+    const current = deps.settings.get();
+    const nextTz = parsed.data.schedule?.timezone ?? current.schedule.timezone;
+    if (nextTz && !isValidTimezone(nextTz)) {
+      res.status(400).json({ error: `Invalid IANA timezone: "${nextTz}"` });
+      return;
+    }
+    const nextMode = parsed.data.schedule?.mode ?? current.schedule.mode;
+    const nextCron = (parsed.data.schedule?.cronExpression ?? current.schedule.cronExpression).trim();
+    if (nextMode === 'cron' && (!nextCron || !isValidCronExpression(nextCron, nextTz || 'UTC'))) {
+      res.status(400).json({ error: `Invalid cron expression: "${nextCron}"` });
       return;
     }
     const updated = deps.settings.update(parsed.data as any);

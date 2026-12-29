@@ -96,6 +96,13 @@ export class NoVncManager {
     url = 'https://store.epicgames.com/en-US/login',
     account?: AccountRecord | null
   ): Promise<{ launched: boolean; message: string; activeAccountId: string | null; logTail: string | null }> {
+    return this.withBrowserLock(() => this.relaunchBrowserUnlocked(url, account));
+  }
+
+  private async relaunchBrowserUnlocked(
+    url = 'https://store.epicgames.com/en-US/login',
+    account?: AccountRecord | null
+  ): Promise<{ launched: boolean; message: string; activeAccountId: string | null; logTail: string | null }> {
     if (!this.cfg.novncEnabled) {
       throw new Error('noVNC is disabled');
     }
@@ -139,77 +146,104 @@ export class NoVncManager {
    * before performing interactive auth or automated claims.
    */
   async ensureAccountProfile(account: AccountRecord, targetUrl: string): Promise<boolean> {
+    return this.withBrowserLock(() => this.ensureAccountProfileUnlocked(account, targetUrl));
+  }
+
+  private async ensureAccountProfileUnlocked(account: AccountRecord, targetUrl: string): Promise<boolean> {
     if (!this.cfg.novncEnabled) return false;
     const expectedProfile = this.getAccountBrowserProfileDir(account);
     const health = await this.getBrowserHealth();
     if (health.running && this.activeAccountId === account.id && this.activeProfileDir === expectedProfile) {
       return true;
     }
-    const res = await this.relaunchBrowser(targetUrl, account);
+    const res = await this.relaunchBrowserUnlocked(targetUrl, account);
     return res.launched;
   }
 
   async startSession(account: AccountRecord, reqHost?: string): Promise<NoVncSessionRecord> {
-    const profileDir = this.getAccountBrowserProfileDir(account);
-    fs.mkdirSync(profileDir, { recursive: true });
+    return this.withBrowserLock(async () => {
+      const profileDir = this.getAccountBrowserProfileDir(account);
+      fs.mkdirSync(profileDir, { recursive: true });
 
-    const targetUrl =
-      account.provider === 'epic'
-        ? 'https://store.epicgames.com/en-US/login'
-        : account.provider === 'steam'
-          ? 'https://store.steampowered.com/login/'
-          : 'https://www.gamerpower.com';
+      const targetUrl =
+        account.provider === 'epic'
+          ? 'https://store.epicgames.com/en-US/login'
+          : account.provider === 'steam'
+            ? 'https://store.steampowered.com/login/'
+            : 'https://www.gamerpower.com';
 
-    const id = `vnc_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+      const id = `vnc_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
 
-    if (!this.cfg.novncEnabled) {
+      if (!this.cfg.novncEnabled) {
+        const record: NoVncSessionRecord = {
+          id,
+          accountId: account.id,
+          provider: account.provider,
+          status: 'unavailable',
+          url: null,
+          targetUrl,
+          message:
+            'noVNC browser auth is disabled in this runtime. Enable NOVNC_ENABLED=true in the Docker container (or Unraid template) to launch an isolated interactive browser session.',
+          startedAt: now.toISOString(),
+          expiresAt: null,
+        };
+        this.sessions.set(id, record);
+        return record;
+      }
+
+      // Switch Chromium to THIS account's isolated browser profile directory (fail closed on error)
+      let switched = false;
+      let switchError: string | null = null;
+      try {
+        switched = await this.ensureAccountProfileUnlocked(account, targetUrl);
+      } catch (err) {
+        switchError = err instanceof Error ? err.message : String(err);
+      }
+      if (!switched) {
+        const msg = switchError
+          ? `Could not switch Chromium profile for "${account.label}": ${switchError}`
+          : `Could not launch isolated Chromium profile for "${account.label}". Check container seccomp/noVNC logs.`;
+        logger.warn('novnc', msg, { accountId: account.id });
+        const record: NoVncSessionRecord = {
+          id,
+          accountId: account.id,
+          provider: account.provider,
+          status: 'unavailable',
+          url: null,
+          targetUrl,
+          message: msg,
+          startedAt: now.toISOString(),
+          expiresAt: null,
+        };
+        this.sessions.set(id, record);
+        return record;
+      }
+
+      const baseUrl =
+        this.cfg.novncPublicUrl ||
+        `http://${reqHost ? reqHost.split(':')[0] : 'localhost'}:${this.cfg.novncPort}`;
+      const vncUrl = `${baseUrl.replace(/\/$/, '')}/vnc.html?autoconnect=true&resize=scale&reconnect=true`;
+
       const record: NoVncSessionRecord = {
         id,
         accountId: account.id,
         provider: account.provider,
-        status: 'unavailable',
-        url: null,
+        status: 'active',
+        url: vncUrl,
         targetUrl,
-        message:
-          'noVNC browser auth is disabled in this runtime. Enable NOVNC_ENABLED=true in the Docker container (or Unraid template) to launch an isolated interactive browser session.',
+        message: `Isolated profile active for "${account.label}" (${profileDir}). Sign in, then click "Save Signed-In Session".`,
         startedAt: now.toISOString(),
-        expiresAt: null,
+        expiresAt,
       };
       this.sessions.set(id, record);
-      return record;
-    }
-
-    // Switch Chromium to THIS account's isolated browser profile directory
-    await this.ensureAccountProfile(account, targetUrl).catch((err) => {
-      logger.warn('novnc', `Could not switch Chromium profile for "${account.label}": ${err instanceof Error ? err.message : String(err)}`, {
+      logger.info('novnc', `Started isolated noVNC session ${id} for "${account.label}" (${account.provider})`, {
         accountId: account.id,
+        meta: { profileDir },
       });
+      return record;
     });
-
-    const baseUrl =
-      this.cfg.novncPublicUrl ||
-      `http://${reqHost ? reqHost.split(':')[0] : 'localhost'}:${this.cfg.novncPort}`;
-    const vncUrl = `${baseUrl.replace(/\/$/, '')}/vnc.html?autoconnect=true&resize=scale&reconnect=true`;
-
-    const record: NoVncSessionRecord = {
-      id,
-      accountId: account.id,
-      provider: account.provider,
-      status: 'active',
-      url: vncUrl,
-      targetUrl,
-      message: `Isolated profile active for "${account.label}" (${profileDir}). Sign in, then click "Save Signed-In Session".`,
-      startedAt: now.toISOString(),
-      expiresAt,
-    };
-    this.sessions.set(id, record);
-    logger.info('novnc', `Started isolated noVNC session ${id} for "${account.label}" (${account.provider})`, {
-      accountId: account.id,
-      meta: { profileDir },
-    });
-    return record;
   }
 
   stopSession(id: string): boolean {
@@ -236,15 +270,29 @@ export class NoVncManager {
         stdio: ['pipe', 'ignore', 'ignore'],
         detached: true,
       });
-      const timer = setTimeout(() => resolve(), 1500);
-      proc.on('error', (err) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      }, 1500);
+      const fail = (err: Error) => {
         clearTimeout(timer);
-        reject(err);
-      });
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+      proc.on('error', fail);
+      proc.stdin?.on('error', fail);
       proc.stdin?.on('finish', () => {
         clearTimeout(timer);
-        // Give X11 80ms to register selection ownership
-        setTimeout(resolve, 80);
+        if (!settled) {
+          settled = true;
+          // Give X11 80ms to register selection ownership
+          setTimeout(resolve, 80);
+        }
       });
       proc.stdin?.end(text, 'utf8');
       proc.unref();
@@ -326,59 +374,72 @@ export class NoVncManager {
 
   async navigateBrowser(url: string): Promise<{ navigated: boolean; method: string }> {
     if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
-    const target = await this.getPageTarget();
-    if (target?.webSocketDebuggerUrl) {
-      await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url });
-      return { navigated: true, method: 'cdp' };
-    }
-    // Fallback to xdotool address-bar shortcut if CDP is unavailable
-    await this.setClipboard(url);
-    await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+l'], { env: X_ENV });
-    await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: X_ENV });
-    await execFileAsync('xdotool', ['key', '--clearmodifiers', 'Return'], { env: X_ENV });
-    return { navigated: true, method: 'xdotool' };
+    return this.withBrowserLock(async () => {
+      const target = await this.getPageTarget();
+      if (target?.webSocketDebuggerUrl) {
+        await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url });
+        return { navigated: true, method: 'cdp' };
+      }
+      // Fallback to xdotool address-bar shortcut if CDP is unavailable
+      await this.setClipboard(url);
+      await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+l'], { env: X_ENV });
+      await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: X_ENV });
+      await execFileAsync('xdotool', ['key', '--clearmodifiers', 'Return'], { env: X_ENV });
+      return { navigated: true, method: 'xdotool' };
+    });
   }
 
   /**
    * Captures the Epic Games OAuth authorizationCode from the signed-in Chromium browser
    * via loopback CDP (no password stored, respects interactive login/CAPTCHA completely).
    */
-  async captureEpicAuthorizationCode(): Promise<{ ok: boolean; code?: string; message: string }> {
+  async captureEpicAuthorizationCode(account?: AccountRecord): Promise<{ ok: boolean; code?: string; message: string }> {
     if (!this.cfg.novncEnabled) {
       return { ok: false, message: 'noVNC is disabled in this container.' };
     }
-    const target = await this.getPageTarget();
-    if (!target?.webSocketDebuggerUrl) {
+    return this.withBrowserLock(async () => {
+      if (account) {
+        const expectedProfile = this.getAccountBrowserProfileDir(account);
+        if (this.activeAccountId !== account.id || this.activeProfileDir !== expectedProfile) {
+          return {
+            ok: false,
+            message: `Active Remote Browser profile does not match "${account.label}". Click Connect Browser first to switch profiles.`,
+          };
+        }
+      }
+      const target = await this.getPageTarget();
+      if (!target?.webSocketDebuggerUrl) {
+        return {
+          ok: false,
+          message: 'Browser debugging port (127.0.0.1:9222) not reachable. Click "Open Epic Auth Code" above and paste the authorizationCode manually.',
+        };
+      }
+
+      // Navigate the signed-in tab to Epic's OAuth redirect endpoint and read the JSON response
+      await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: EPIC_AUTH_REDIRECT_URL });
+      await new Promise((r) => setTimeout(r, 2500));
+
+      const evalRes = await this.sendCdpCommand<{ result?: { value?: string } }>(
+        target.webSocketDebuggerUrl,
+        'Runtime.evaluate',
+        { expression: 'document.body ? document.body.innerText : ""', returnByValue: true }
+      );
+      const bodyText = evalRes?.result?.value ?? '';
+      try {
+        const parsed = JSON.parse(bodyText) as { authorizationCode?: string; errorCode?: string };
+        if (parsed.authorizationCode) {
+          return { ok: true, code: parsed.authorizationCode, message: 'Captured Epic authorization code from signed-in browser!' };
+        }
+      } catch {
+        const m = /"authorizationCode"\s*:\s*"([^"]+)"/i.exec(bodyText);
+        if (m) return { ok: true, code: m[1], message: 'Captured Epic authorization code from signed-in browser!' };
+      }
+
       return {
         ok: false,
-        message: 'Browser debugging port (127.0.0.1:9222) not reachable. Click "Open Epic Auth Code" above and paste the authorizationCode manually.',
+        message: 'Did not find an Epic authorization code yet. Make sure you are signed in to Epic Games inside the Remote Browser, then click "Save Signed-In Session" again (or paste the code shown in the browser).',
       };
-    }
-
-    // Navigate the signed-in tab to Epic's OAuth redirect endpoint and read the JSON response
-    await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: EPIC_AUTH_REDIRECT_URL });
-    await new Promise((r) => setTimeout(r, 2500));
-
-    const evalRes = await this.sendCdpCommand<{ result?: { value?: string } }>(
-      target.webSocketDebuggerUrl,
-      'Runtime.evaluate',
-      { expression: 'document.body ? document.body.innerText : ""', returnByValue: true }
-    );
-    const bodyText = evalRes?.result?.value ?? '';
-    try {
-      const parsed = JSON.parse(bodyText) as { authorizationCode?: string; errorCode?: string };
-      if (parsed.authorizationCode) {
-        return { ok: true, code: parsed.authorizationCode, message: 'Captured Epic authorization code from signed-in browser!' };
-      }
-    } catch {
-      const m = /"authorizationCode"\s*:\s*"([^"]+)"/i.exec(bodyText);
-      if (m) return { ok: true, code: m[1], message: 'Captured Epic authorization code from signed-in browser!' };
-    }
-
-    return {
-      ok: false,
-      message: 'Did not find an Epic authorization code yet. Make sure you are signed in to Epic Games inside the Remote Browser, then click "Save Signed-In Session" again (or paste the code shown in the browser).',
-    };
+    });
   }
 
   /**
@@ -394,100 +455,102 @@ export class NoVncManager {
     if (!this.cfg.novncEnabled) {
       return { ok: false, message: 'noVNC is disabled in this container.' };
     }
-    const target = await this.getPageTarget();
-    if (!target?.webSocketDebuggerUrl) {
-      return { ok: false, message: 'Chromium is not currently running inside noVNC. Click Relaunch Browser first.' };
-    }
+    return this.withBrowserLock(async () => {
+      const target = await this.getPageTarget();
+      if (!target?.webSocketDebuggerUrl) {
+        return { ok: false, message: 'Chromium is not currently running inside noVNC. Click Relaunch Browser first.' };
+      }
 
-    const loginUrl =
-      provider === 'epic'
-        ? 'https://www.epicgames.com/id/login'
-        : provider === 'steam'
-          ? 'https://store.steampowered.com/login/'
-          : null;
-    if (!loginUrl) return { ok: false, message: `Auto-fill not supported for provider ${provider}.` };
+      const loginUrl =
+        provider === 'epic'
+          ? 'https://www.epicgames.com/id/login'
+          : provider === 'steam'
+            ? 'https://store.steampowered.com/login/'
+            : null;
+      if (!loginUrl) return { ok: false, message: `Auto-fill not supported for provider ${provider}.` };
 
-    // Only navigate if not already on the provider login domain
-    if (!target.url.includes(provider === 'epic' ? 'epicgames.com' : 'steampowered.com')) {
-      await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: loginUrl });
-      await new Promise((r) => setTimeout(r, 3000));
-    }
+      // Only navigate if not already on the provider login domain
+      if (!target.url.includes(provider === 'epic' ? 'epicgames.com' : 'steampowered.com')) {
+        await this.sendCdpCommand(target.webSocketDebuggerUrl, 'Page.navigate', { url: loginUrl });
+        await new Promise((r) => setTimeout(r, 3000));
+      }
 
-    const safeEmail = JSON.stringify(email);
-    const safePassword = JSON.stringify(password);
+      const safeEmail = JSON.stringify(email);
+      const safePassword = JSON.stringify(password);
 
-    const fillScript =
-      provider === 'epic'
-        ? `(async () => {
-            const wait = (ms) => new Promise(r => setTimeout(r, ms));
-            const setVal = (el, val) => {
-              const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-              proto?.set?.call(el, val);
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-            };
-            const emailInput = document.querySelector('#email, input[type="email"], input[name="email"]');
-            if (emailInput) {
-              setVal(emailInput, ${safeEmail});
-              await wait(250);
-              const cont = document.querySelector('#continue, button[type="submit"]');
-              if (cont && !document.querySelector('#password, input[type="password"]')) {
-                cont.click();
-                await wait(1800);
+      const fillScript =
+        provider === 'epic'
+          ? `(async () => {
+              const wait = (ms) => new Promise(r => setTimeout(r, ms));
+              const setVal = (el, val) => {
+                const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                proto?.set?.call(el, val);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+              const emailInput = document.querySelector('#email, input[type="email"], input[name="email"]');
+              if (emailInput) {
+                setVal(emailInput, ${safeEmail});
+                await wait(250);
+                const cont = document.querySelector('#continue, button[type="submit"]');
+                if (cont && !document.querySelector('#password, input[type="password"]')) {
+                  cont.click();
+                  await wait(1800);
+                }
               }
-            }
-            const passInput = document.querySelector('#password, input[type="password"], input[name="password"]');
-            if (passInput) {
-              setVal(passInput, ${safePassword});
-              await wait(300);
-              const signIn = document.querySelector('#sign-in, button[type="submit"]');
-              if (signIn) signIn.click();
-              return 'submitted';
-            }
-            return 'email_step';
-          })()`
-        : `(async () => {
-            const setVal = (el, val) => {
-              const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-              proto?.set?.call(el, val);
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-            };
-            const inputs = Array.from(document.querySelectorAll('input'));
-            const userEl = inputs.find(i => i.type === 'text' && !i.hidden);
-            const passEl = inputs.find(i => i.type === 'password');
-            if (userEl && passEl) {
-              setVal(userEl, ${safeEmail});
-              setVal(passEl, ${safePassword});
-              const btn = document.querySelector('button[type="submit"]');
-              if (btn) btn.click();
-              return 'submitted';
-            }
-            return 'not_found';
-          })()`;
+              const passInput = document.querySelector('#password, input[type="password"], input[name="password"]');
+              if (passInput) {
+                setVal(passInput, ${safePassword});
+                await wait(300);
+                const signIn = document.querySelector('#sign-in, button[type="submit"]');
+                if (signIn) signIn.click();
+                return 'submitted';
+              }
+              return 'email_step';
+            })()`
+          : `(async () => {
+              const setVal = (el, val) => {
+                const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                proto?.set?.call(el, val);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+              const inputs = Array.from(document.querySelectorAll('input'));
+              const userEl = inputs.find(i => i.type === 'text' && !i.hidden);
+              const passEl = inputs.find(i => i.type === 'password');
+              if (userEl && passEl) {
+                setVal(userEl, ${safeEmail});
+                setVal(passEl, ${safePassword});
+                const btn = document.querySelector('button[type="submit"]');
+                if (btn) btn.click();
+                return 'submitted';
+              }
+              return 'not_found';
+            })()`;
 
-    const res = await this.sendCdpCommand<{ result?: { value?: string } }>(
-      target.webSocketDebuggerUrl,
-      'Runtime.evaluate',
-      { expression: fillScript, awaitPromise: true, returnByValue: true }
-    );
-    const state = res?.result?.value;
-    if (state === 'submitted') {
+      const res = await this.sendCdpCommand<{ result?: { value?: string } }>(
+        target.webSocketDebuggerUrl,
+        'Runtime.evaluate',
+        { expression: fillScript, awaitPromise: true, returnByValue: true }
+      );
+      const state = res?.result?.value;
+      if (state === 'submitted') {
+        return {
+          ok: true,
+          message: 'Credentials filled & submitted! Complete any CAPTCHA/2FA inside noVNC, then click "Save Signed-In Session".',
+        };
+      }
+      if (state === 'email_step') {
+        return {
+          ok: true,
+          message: 'Email filled! Wait for the password field (or click Continue), then click "Auto-Fill & Sign In" again if needed.',
+        };
+      }
       return {
-        ok: true,
-        message: 'Credentials filled & submitted! Complete any CAPTCHA/2FA inside noVNC, then click "Save Signed-In Session".',
+        ok: false,
+        message: 'Could not detect the login inputs on the current page. Click Quick Go → Epic/Steam Login and try again.',
       };
-    }
-    if (state === 'email_step') {
-      return {
-        ok: true,
-        message: 'Email filled! Wait for the password field (or click Continue), then click "Auto-Fill & Sign In" again if needed.',
-      };
-    }
-    return {
-      ok: false,
-      message: 'Could not detect the login inputs on the current page. Click Quick Go → Epic/Steam Login and try again.',
-    };
+    });
   }
 
   /**
@@ -509,7 +572,22 @@ export class NoVncManager {
     }
     return this.withBrowserLock(async () => {
       if (account) {
-        await this.ensureAccountProfile(account, claimUrl).catch(() => false);
+        let switched = false;
+        let switchError: string | null = null;
+        try {
+          switched = await this.ensureAccountProfileUnlocked(account, claimUrl);
+        } catch (err) {
+          switchError = err instanceof Error ? err.message : String(err);
+        }
+        if (!switched) {
+          return {
+            outcome: 'failed',
+            reason: switchError
+              ? `Could not switch Remote Browser profile for "${account.label}": ${switchError}`
+              : `Could not switch Remote Browser to isolated profile for "${account.label}". Aborting claim to avoid using the wrong account.`,
+            errorCode: 'UNAVAILABLE',
+          };
+        }
       }
       const target = await this.getPageTarget();
     if (!target?.webSocketDebuggerUrl) {

@@ -82,3 +82,72 @@ test('Disabling DLC stops DLC claims without disabling full-game claims', async 
     fs.rmSync(h.tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ClaimEngine enforces globalConcurrency=1 strictly without waking multiple waiters at once', async () => {
+  const h = setupHarness();
+  try {
+    h.settings.update({ claimEngine: { ...h.settings.get().claimEngine, globalConcurrency: 1 } });
+    let running = 0;
+    let maxRunning = 0;
+    const origGet = (h.engine as any).registry.get.bind((h.engine as any).registry);
+    const mock = origGet('mock');
+    const origValidate = mock.validateSession.bind(mock);
+    mock.validateSession = async (account: any) => {
+      running++;
+      if (running > maxRunning) maxRunning = running;
+      await new Promise((r) => setTimeout(r, 40));
+      running--;
+      return origValidate(account);
+    };
+
+    const a1 = h.accounts.create({ provider: 'mock', label: 'A1', dryRun: true });
+    const a2 = h.accounts.create({ provider: 'mock', label: 'A2', dryRun: true });
+    const a3 = h.accounts.create({ provider: 'mock', label: 'A3', dryRun: true });
+    const a4 = h.accounts.create({ provider: 'mock', label: 'A4', dryRun: true });
+    assert.ok(a1 && a2 && a3 && a4);
+
+    await h.engine.runJob({ trigger: 'manual_all', delayScale: 0 });
+    assert.equal(maxRunning, 1, `Expected max concurrency 1, saw ${maxRunning}`);
+  } finally {
+    h.db.close();
+    fs.rmSync(h.tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Empty normalizedTitle never falsely matches another owned game in the same store', () => {
+  const h = setupHarness();
+  try {
+    const acc = h.accounts.create({ provider: 'mock', label: 'Unicode Check', dryRun: false });
+    h.library.upsertGames(acc.id, [
+      {
+        accountId: acc.id,
+        provider: 'mock',
+        store: 'Steam',
+        platform: 'pc',
+        externalId: '100',
+        title: '原神',
+        normalizedTitle: '',
+        contentType: 'game',
+        coverUrl: null,
+        storeUrl: null,
+        acquiredAt: new Date().toISOString(),
+        metadata: null,
+      },
+    ]);
+
+    const owned = (h.engine as any).isOwnedInLibrary(acc.id, {
+      offerId: 'steam:200',
+      title: '黒神話',
+      normalizedTitle: '',
+      contentType: 'game',
+      store: 'Steam',
+      platform: 'pc',
+      claimUrl: 'https://store.steampowered.com/app/200',
+      externalIds: { steamAppId: '200' },
+    });
+    assert.equal(owned, false);
+  } finally {
+    h.db.close();
+    fs.rmSync(h.tmpDir, { recursive: true, force: true });
+  }
+});

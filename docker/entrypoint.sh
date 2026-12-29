@@ -19,11 +19,19 @@ if ! getent passwd "${PUID}" >/dev/null 2>&1; then
 fi
 USER_NAME="$(getent passwd "${PUID}" | cut -d: -f1)"
 
-# Ensure persistent directory hierarchy; only chown when ownership mismatches to keep restarts fast
-mkdir -p "${CONFIG_DIR}" "${CONFIG_DIR}/sessions" "${CONFIG_DIR}/sessions/interactive" "${CONFIG_DIR}/cache/images"
+# Ensure persistent directory hierarchy; only chown recursively when /config root mismatches,
+# and fix any newly created subfolders if /config already existed with the right owner
+mkdir -p "${CONFIG_DIR}" "${CONFIG_DIR}/sessions" "${CONFIG_DIR}/sessions/interactive" "${CONFIG_DIR}/cache" "${CONFIG_DIR}/cache/images"
 CURRENT_OWNER="$(stat -c '%u:%g' "${CONFIG_DIR}" 2>/dev/null || echo '')"
 if [[ "${CURRENT_OWNER}" != "${PUID}:${PGID}" ]]; then
   chown -R "${PUID}:${PGID}" "${CONFIG_DIR}"
+else
+  for dir in "${CONFIG_DIR}/sessions" "${CONFIG_DIR}/sessions/interactive" "${CONFIG_DIR}/cache" "${CONFIG_DIR}/cache/images"; do
+    DIR_OWNER="$(stat -c '%u:%g' "${dir}" 2>/dev/null || echo '')"
+    if [[ "${DIR_OWNER}" != "${PUID}:${PGID}" ]]; then
+      chown "${PUID}:${PGID}" "${dir}"
+    fi
+  done
 fi
 
 # Configure timezone if present

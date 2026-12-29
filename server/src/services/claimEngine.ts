@@ -34,7 +34,6 @@ class Semaphore {
       return () => this.release();
     }
     await new Promise<void>((resolve) => this.queue.push(resolve));
-    this.active++;
     return () => this.release();
   }
 
@@ -45,6 +44,7 @@ class Semaphore {
 
   private drain() {
     while (this.active < this.max && this.queue.length > 0) {
+      this.active++;
       const next = this.queue.shift();
       next?.();
     }
@@ -233,6 +233,7 @@ export class ClaimEngine {
         .get(accountId, offer.store, extId);
       if (byId) return true;
     }
+    if (!offer.normalizedTitle) return false;
     const row = this.db.raw
       .prepare(
         'SELECT 1 FROM owned_games WHERE account_id = ? AND LOWER(store) = LOWER(?) AND normalized_title = ? AND content_type = ? LIMIT 1'

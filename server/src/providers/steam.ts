@@ -316,9 +316,19 @@ export class SteamProvider implements ClaimProvider {
     }
 
     try {
-      // Best-effort native Steam free-package claiming via requestFreeLicense
+      // Best-effort native Steam free-package claiming via requestFreeLicense (with deadline)
       const granted = await new Promise<{ packages: number[]; apps: number[] }>((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error(`Steam requestFreeLicense timed out after 30s for appId ${appId}`));
+          }
+        }, 30_000);
         client.requestFreeLicense([appId], (err: Error | null, grantedPackageIds?: number[], grantedAppIds?: number[]) => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
           if (err) reject(err);
           else resolve({ packages: grantedPackageIds ?? [], apps: grantedAppIds ?? [] });
         });
