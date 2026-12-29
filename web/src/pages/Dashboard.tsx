@@ -2,17 +2,14 @@ import {
   Play,
   RefreshCw,
   ShieldAlert,
-  Clock,
-  Sparkles,
-  Library,
-  Users,
-  CheckCircle2,
   ExternalLink,
-  Lock,
+  CheckCircle2,
+  ArrowUpRight,
 } from 'lucide-react';
 import type { DashboardPayload, ProviderId } from '../types';
+import { SpotlightHero } from '../components/SpotlightHero';
 import { GameCard } from '../components/GameCard';
-import { StatusBadge } from '../components/ui';
+import { SkeletonCard, StatusBadge } from '../components/ui';
 
 export function DashboardPage({
   data,
@@ -31,61 +28,131 @@ export function DashboardPage({
 }) {
   if (loading && !data) {
     return (
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {[1, 2, 3, 4].map((i) => (
-          <div key={i} className="h-28 animate-pulse rounded-2xl border border-slate-800 bg-[#0f1522]" />
-        ))}
+      <div className="space-y-6">
+        <div className="cover-shimmer h-[360px] w-full rounded-[2rem]" />
+        <div className="cover-shimmer h-20 w-full rounded-2xl" />
+        <div className="vault-grid-discover">
+          {[1, 2, 3, 4].map((i) => <SkeletonCard key={i} />)}
+        </div>
       </div>
     );
   }
   if (!data) return null;
 
   const { metrics } = data;
+  const featuredOffer = data.endingSoon[0] ?? null;
+  const secondaryOffers = data.endingSoon.slice(1, 5);
   const nextRunText = data.nextScheduledRunAt
     ? new Date(data.nextScheduledRunAt).toLocaleString(undefined, {
         weekday: 'short',
-        month: 'short',
-        day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
       })
     : 'Manual only';
 
   return (
-    <div className="space-y-6">
-      {/* Top Action Banner */}
-      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-800/90 bg-gradient-to-br from-[#101829] via-[#0f1522] to-[#0c1220] p-5 lg:flex-row lg:items-center">
-        <div>
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/25 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300">
-            <Lock className="h-3 w-3" />
-            {data.vault.algorithm} · Key {data.vault.keyFingerprint}
+    <div className="space-y-8">
+      {/* Cinematic Spotlight Hero */}
+      {featuredOffer ? (
+        <SpotlightHero offer={featuredOffer} onExploreAll={() => onNavigate('freegames')} />
+      ) : (
+        <section className="vault-glass flex flex-col justify-between gap-6 rounded-[2rem] p-8 sm:flex-row sm:items-center lg:p-10">
+          <div>
+            <div
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.16em]"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              Claimora Vault
+            </div>
+            <h2 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl" style={{ color: 'var(--text-primary)' }}>
+              Your Free Game Vault
+            </h2>
+            <p className="mt-2 max-w-xl text-sm" style={{ color: 'var(--text-secondary)' }}>
+              Discover deduplicated free games across 12 sources, claim once per account, and browse your owned shelves alphabetically.
+            </p>
           </div>
-          <h2 className="mt-2 text-2xl font-bold tracking-tight text-white">Welcome to Claimora</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            Multi-account free game discovery, idempotent claiming, and unified library vault ({data.timezone}).
-          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('freegames')}
+            className="vault-btn-primary shrink-0 rounded-full px-6 py-3 text-sm font-semibold"
+          >
+            Explore Free Games
+          </button>
+        </section>
+      )}
+
+      {/* Slim Horizontal Glass KPI Strip + Action Pills */}
+      <div className="vault-glass flex flex-col justify-between gap-4 rounded-2xl p-4 lg:flex-row lg:items-center lg:px-6">
+        <div
+          className="grid grid-cols-2 gap-4 sm:flex sm:flex-wrap sm:items-center sm:gap-0 sm:divide-x"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <div className="sm:pr-7">
+            <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Active Offers
+            </div>
+            <div className="mt-0.5 flex items-baseline gap-2">
+              <span className="font-mono text-2xl font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                {metrics.activeFreeOffers}
+              </span>
+              {metrics.endingSoonCount > 0 && (
+                <span className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                  {metrics.endingSoonCount} urgent
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="sm:px-7">
+            <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Connected
+            </div>
+            <div className="mt-0.5 font-mono text-2xl font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+              {metrics.connectedAccounts}
+              <span className="text-base" style={{ color: 'var(--text-muted)' }}>/{metrics.totalAccounts}</span>
+            </div>
+          </div>
+
+          <div className="sm:px-7">
+            <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Total Vault
+            </div>
+            <div className="mt-0.5 font-mono text-2xl font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+              {metrics.totalOwnedGames}
+            </div>
+          </div>
+
+          <div className="sm:pl-7">
+            <div className="text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Next Run
+            </div>
+            <div className="mt-1 font-mono text-sm font-medium tabular-nums" style={{ color: 'var(--text-primary)' }}>
+              {nextRunText}
+            </div>
+          </div>
         </div>
 
+        {/* Inline Action Quick Bar */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => onRunJob('all', undefined, false)}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-indigo-950/50 transition hover:bg-indigo-400"
+            className="vault-btn-accent inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
           >
             <Play className="h-3.5 w-3.5" />
-            Run All Accounts
+            Run All
           </button>
           <button
             type="button"
             onClick={() => onRunJob('provider', 'epic', false)}
-            className="rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-2.5 text-xs font-medium text-slate-200 transition hover:border-indigo-400/40"
+            className="vault-btn-ghost rounded-full px-3.5 py-2 text-xs font-medium"
           >
             Run Epic
           </button>
           <button
             type="button"
             onClick={() => onRunJob('provider', 'steam', false)}
-            className="rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-2.5 text-xs font-medium text-slate-200 transition hover:border-sky-400/40"
+            className="vault-btn-ghost rounded-full px-3.5 py-2 text-xs font-medium"
           >
             Run Steam
           </button>
@@ -93,7 +160,7 @@ export function DashboardPage({
             type="button"
             onClick={() => onRefreshDiscovery()}
             disabled={data.discoveryRefreshing}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-2.5 text-xs font-medium text-slate-200 transition hover:border-cyan-400/40 disabled:opacity-60"
+            className="vault-btn-ghost inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${data.discoveryRefreshing ? 'animate-spin' : ''}`} />
             Sync Feeds
@@ -101,89 +168,38 @@ export function DashboardPage({
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Active Free Offers</span>
-            <Sparkles className="h-4 w-4 text-indigo-400" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-3xl font-bold text-white">{metrics.activeFreeOffers}</span>
-            {metrics.endingSoonCount > 0 && (
-              <span className="text-xs font-medium text-amber-300">{metrics.endingSoonCount} ending soon</span>
-            )}
-          </div>
-          <div className="mt-2 text-xs text-slate-500">
-            {metrics.healthySources}/{metrics.enabledSources} sources healthy
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Connected Accounts</span>
-            <Users className="h-4 w-4 text-sky-400" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-3xl font-bold text-white">
-              {metrics.connectedAccounts}
-              <span className="text-lg text-slate-500">/{metrics.totalAccounts}</span>
-            </span>
-          </div>
-          <div className="mt-2 text-xs text-slate-500">
-            {metrics.needsAttentionCount > 0
-              ? `${metrics.needsAttentionCount} need reconnection`
-              : 'All linked sessions healthy'}
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Owned Vault</span>
-            <Library className="h-4 w-4 text-emerald-400" />
-          </div>
-          <div className="mt-2 font-mono text-3xl font-bold text-white">{metrics.totalOwnedGames}</div>
-          <div className="mt-2 text-xs text-slate-500">
-            {metrics.claimedToday} claimed today · {metrics.claimedAllTime} all time
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Next Scheduled Run</span>
-            <Clock className="h-4 w-4 text-cyan-400" />
-          </div>
-          <div className="mt-2 text-lg font-semibold text-white">{nextRunText}</div>
-          <div className="mt-2 text-xs text-slate-500">
-            Last run: {data.lastJob?.summary || 'No runs recorded yet'}
-          </div>
-        </div>
-      </div>
-
-      {/* Attention Required */}
+      {/* Attention Required Strip */}
       {data.needsAttention.length > 0 && (
-        <section className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-amber-200">
+        <section
+          className="rounded-2xl p-4"
+          style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-border)' }}
+        >
+          <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--accent)' }}>
             <ShieldAlert className="h-4 w-4" />
-            Accounts Requiring Attention
+            Needs Reconnection ({data.needsAttention.length})
           </div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {data.needsAttention.map((acc) => (
               <div
                 key={acc.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-[#0f1522]/90 p-3"
+                className="flex items-center justify-between gap-3 rounded-xl px-4 py-3"
+                style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-hairline)' }}
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium text-slate-100">{acc.label}</span>
+                    <span className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {acc.label}
+                    </span>
                     <StatusBadge status={acc.authStatus} />
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-slate-400">{acc.authMessage || 'Authentication required'}</p>
+                  <p className="mt-0.5 truncate text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {acc.authMessage || 'Authentication required'}
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onReconnectAccount(acc.id)}
-                  className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                  className="vault-btn-accent shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold"
                 >
                   Reconnect
                 </button>
@@ -193,120 +209,152 @@ export function DashboardPage({
         </section>
       )}
 
-      {/* Last Run & Source Health Split */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <section className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4 lg:col-span-2">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-100">Recent Claim Jobs</h3>
+      {/* Asymmetric Bento Section */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* Left: Ending Soon Grid (8 cols) */}
+        <section className="space-y-4 xl:col-span-8">
+          <div className="flex items-end justify-between">
+            <div>
+              <h3 className="font-display text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                Ending Soon
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Time-sensitive free offers curated across all active storefronts
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => onNavigate('activity')}
-              className="text-xs font-medium text-indigo-300 hover:text-indigo-200"
+              onClick={() => onNavigate('freegames')}
+              className="inline-flex items-center gap-1 text-xs font-medium transition hover:opacity-80"
+              style={{ color: 'var(--accent)' }}
             >
-              View full activity
+              View all {metrics.activeFreeOffers} <ArrowUpRight className="h-3.5 w-3.5" />
             </button>
           </div>
-          {data.recentJobs.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-800 px-4 py-8 text-center text-xs text-slate-400">
-              No claim jobs have run yet. Add an account and click <strong>Run All Accounts</strong> to start.
+
+          {secondaryOffers.length > 0 ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {secondaryOffers.map((offer) => (
+                <GameCard key={offer.id} offer={offer} />
+              ))}
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/80">
-              {data.recentJobs.slice(0, 5).map((job) => (
-                <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2
-                      className={`h-4 w-4 ${
-                        job.status === 'failed'
-                          ? 'text-rose-400'
-                          : job.status === 'completed_with_errors'
-                            ? 'text-amber-400'
-                            : job.status === 'running'
-                              ? 'animate-pulse text-cyan-400'
-                              : 'text-emerald-400'
-                      }`}
-                    />
-                    <div>
-                      <div className="font-medium text-slate-200">
-                        {job.trigger.replace('_', ' ')} {job.scopeProvider ? `(${job.scopeProvider})` : ''}
-                        {job.dryRun && <span className="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-amber-300">DRY RUN</span>}
-                      </div>
-                      <div className="text-slate-500">{new Date(job.startedAt).toLocaleString()}</div>
-                    </div>
-                  </div>
-                  <div className="font-mono text-slate-300">{job.summary || job.status}</div>
-                </div>
-              ))}
+            <div className="vault-glass rounded-2xl p-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
+              Visit <strong>Discover</strong> to browse all {metrics.activeFreeOffers} active free offers.
             </div>
           )}
         </section>
 
-        <section className="rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-100">Discovery Sources</h3>
-            <button
-              type="button"
-              onClick={() => onNavigate('settings')}
-              className="text-xs font-medium text-indigo-300 hover:text-indigo-200"
-            >
-              Configure
-            </button>
-          </div>
-          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-            {data.sourceHealth.map((s) => (
-              <div key={s.sourceId} className="flex items-center justify-between rounded-lg bg-[#080b12]/70 px-3 py-1.5 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      s.lastStatus === 'ok'
-                        ? 'bg-emerald-400'
-                        : s.lastStatus === 'error'
-                          ? 'bg-rose-400'
-                          : s.lastStatus === 'disabled'
-                            ? 'bg-slate-600'
-                            : 'bg-slate-500'
-                    }`}
-                  />
-                  <span className="truncate text-slate-200">{s.sourceName}</span>
-                </div>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {s.lastStatus === 'disabled' ? 'off' : s.lastStatus === 'error' ? 'err' : `${s.offersFound}`}
-                </span>
+        {/* Right: Activity Timeline + Source Health (4 cols) */}
+        <aside className="space-y-6 xl:col-span-4">
+          <section className="vault-glass rounded-2xl p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Recent Activity
+              </h3>
+              <button
+                type="button"
+                onClick={() => onNavigate('activity')}
+                className="text-xs font-medium transition hover:opacity-80"
+                style={{ color: 'var(--accent)' }}
+              >
+                Full log
+              </button>
+            </div>
+            {data.recentJobs.length === 0 ? (
+              <div className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                No claim runs yet.
               </div>
-            ))}
-          </div>
-        </section>
+            ) : (
+              <div className="space-y-3">
+                {data.recentJobs.slice(0, 5).map((job) => (
+                  <div
+                    key={job.id}
+                    className="flex items-start justify-between gap-3 pb-3 last:pb-0"
+                    style={{ borderBottom: '1px solid var(--border-hairline)' }}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <CheckCircle2
+                        className={`mt-0.5 h-4 w-4 shrink-0 ${job.status === 'running' ? 'animate-pulse' : ''}`}
+                        style={{
+                          color:
+                            job.status === 'failed'
+                              ? '#f43f5e'
+                              : job.status === 'completed_with_errors'
+                                ? '#f59e0b'
+                                : job.status === 'running'
+                                  ? 'var(--accent)'
+                                  : '#10b981',
+                        }}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold capitalize" style={{ color: 'var(--text-primary)' }}>
+                          {job.trigger.replace(/_/g, ' ')} {job.scopeProvider ? `· ${job.scopeProvider}` : ''}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          {new Date(job.startedAt).toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      {job.claimedCount}c / {job.alreadyOwnedCount}o
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="vault-glass rounded-2xl p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Discovery Sources
+              </h3>
+              <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {metrics.healthySources}/{metrics.enabledSources}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {data.sourceHealth.map((s) => (
+                <div key={s.sourceId} className="flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{
+                        background:
+                          s.lastStatus === 'ok'
+                            ? '#10b981'
+                            : s.lastStatus === 'error'
+                              ? '#f43f5e'
+                              : '#52525b',
+                      }}
+                    />
+                    <span className="truncate" style={{ color: s.enabled ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                      {s.sourceName}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    {s.lastStatus === 'disabled' ? 'off' : s.lastStatus === 'error' ? 'err' : s.offersFound}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </aside>
       </div>
 
-      {/* Ending Soon Highlight */}
-      {data.endingSoon.length > 0 && (
-        <section>
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-base font-semibold text-slate-100">Ending Soon</h3>
-            <button
-              type="button"
-              onClick={() => onNavigate('freegames')}
-              className="text-xs font-medium text-indigo-300 hover:text-indigo-200"
-            >
-              Browse all {metrics.activeFreeOffers} offers
-            </button>
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {data.endingSoon.slice(0, 3).map((offer) => (
-              <GameCard key={offer.id} offer={offer} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Attribution */}
-      <footer className="flex items-center justify-between border-t border-slate-800/80 pt-4 text-xs text-slate-500">
-        <span>Claimora v{data.version} · Self-hosted Free Game Vault</span>
+      {/* Subtle Attribution Footer */}
+      <footer
+        className="flex flex-wrap items-center justify-between gap-2 pt-4 text-xs"
+        style={{ borderTop: '1px solid var(--border-hairline)', color: 'var(--text-muted)' }}
+      >
+        <span className="font-mono">Claimora v{data.version} · {data.vault.algorithm}</span>
         <a
           href={data.attribution.gamerpower.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-slate-400 hover:text-indigo-300"
+          className="inline-flex items-center gap-1 transition hover:opacity-80"
+          style={{ color: 'var(--text-secondary)' }}
         >
           {data.attribution.gamerpower.label}
           <ExternalLink className="h-3 w-3" />

@@ -21,28 +21,23 @@ export function AccountModal({
   const [label, setLabel] = useState(account?.label ?? '');
   const [identity, setIdentity] = useState(account?.identity ?? '');
   const [enabled, setEnabled] = useState(account?.enabled ?? true);
-  // Safety default: dry-run ON for newly added accounts
   const [dryRun, setDryRun] = useState(account ? account.dryRun : true);
   const [includeFullGames, setIncludeFullGames] = useState(account?.claimSettings.includeFullGames ?? true);
   const [includeDlc, setIncludeDlc] = useState(account?.claimSettings.includeDlc ?? true);
   const [includeBeta, setIncludeBeta] = useState(account?.claimSettings.includeBeta ?? false);
   const [includeLoot, setIncludeLoot] = useState(account?.claimSettings.includeLoot ?? false);
 
-  // Schedule override
   const [overrideEnabled, setOverrideEnabled] = useState(account?.scheduleOverride?.enabled ?? false);
   const [overrideTime, setOverrideTime] = useState(account?.scheduleOverride?.dailyTime ?? '10:00');
 
-  // Optional encrypted auto-fill credentials (stored separately in AES-256-GCM vault)
   const [credEmail, setCredEmail] = useState(account?.savedCredentialEmail ?? '');
   const [credPassword, setCredPassword] = useState('');
   const [hasSavedCreds, setHasSavedCreds] = useState(Boolean(account?.hasSavedCredentials));
 
-  // Auth flows
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Epic device auth state
   const [epicChallenge, setEpicChallenge] = useState<{
     deviceCode: string;
     userCode: string;
@@ -50,7 +45,6 @@ export function AccountModal({
   } | null>(null);
   const [epicAuthCode, setEpicAuthCode] = useState('');
 
-  // Steam auth state
   const [steamUser, setSteamUser] = useState(account?.identity ?? '');
   const [steamPassword, setSteamPassword] = useState('');
   const [steamGuardCode, setSteamGuardCode] = useState('');
@@ -145,7 +139,7 @@ export function AccountModal({
     setError(null);
     try {
       const res = await api.steamLogin(account.id, steamUser, steamPassword, steamGuardCode || undefined);
-      setSteamPassword(''); // Never retain password in React state
+      setSteamPassword('');
       if (res.result.status === 'steam_guard_required') {
         setSteamGuardPrompt(true);
         setMessage(res.result.message);
@@ -195,10 +189,15 @@ export function AccountModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-700/80 bg-[#0f1522] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-          <h2 className="text-base font-semibold text-slate-100">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="vault-elevated w-full max-w-lg overflow-hidden rounded-3xl shadow-2xl">
+        <div className="flex items-center justify-between px-6 py-4" style={{ borderBottom: '1px solid var(--border-hairline)' }}>
+          <h2 className="font-display text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
             {mode === 'create'
               ? 'Add Store Account'
               : mode === 'auth'
@@ -208,18 +207,19 @@ export function AccountModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-full p-1.5 transition hover:bg-white/10"
+            style={{ color: 'var(--text-muted)' }}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[75vh] space-y-4 overflow-y-auto px-5 py-4">
+        <div className="max-h-[75vh] space-y-4 overflow-y-auto px-6 py-5">
           {error && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{error}</div>
+            <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">{error}</div>
           )}
           {message && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300">
               {message}
             </div>
           )}
@@ -228,59 +228,58 @@ export function AccountModal({
             <>
               {mode === 'create' && (
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-slate-400">Provider</label>
+                  <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Provider</label>
                   <div className="grid grid-cols-2 gap-2">
-                    {(['epic', 'steam'] as const).map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setProvider(p)}
-                        className={`rounded-xl border px-3 py-2.5 text-sm font-medium capitalize transition ${
-                          provider === p
-                            ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-100'
-                            : 'border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-600'
-                        }`}
-                      >
-                        {p === 'epic' ? 'Epic Games Store' : 'Steam'}
-                      </button>
-                    ))}
+                    {(['epic', 'steam'] as const).map((p) => {
+                      const active = provider === p;
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => setProvider(p)}
+                          className="rounded-2xl px-3 py-3 text-sm font-semibold transition"
+                          style={{
+                            background: active ? 'var(--accent-soft)' : 'var(--bg-input)',
+                            color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                            border: `1px solid ${active ? 'var(--accent-border)' : 'var(--border-hairline)'}`,
+                          }}
+                        >
+                          {p === 'epic' ? 'Epic Games Store' : 'Steam'}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-400">Account Label</label>
+                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Account Label</label>
                 <input
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                   placeholder={provider === 'epic' ? 'Main Epic' : 'Alt Steam'}
-                  className="w-full rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-500"
+                  className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-400">Display Name / Login Identity (optional)</label>
+                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Display Name / Identity (optional)</label>
                 <input
                   value={identity}
                   onChange={(e) => setIdentity(e.target.value)}
-                  placeholder="Optional reference only — never enter passwords here"
-                  className="w-full rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-500"
+                  placeholder="Optional reference label"
+                  className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
               </div>
 
-              <div className="space-y-3 rounded-xl border border-slate-800 bg-[#080b12]/70 p-3.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+              <div className="space-y-3 rounded-2xl p-4" style={{ background: 'var(--bg-input)', border: '1px solid var(--border-hairline)' }}>
+                <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
                   Claim Preferences
                 </div>
                 <Toggle checked={enabled} onChange={setEnabled} label="Account enabled" description="Include in scheduled & manual runs" />
-                <Toggle
-                  checked={dryRun}
-                  onChange={setDryRun}
-                  label="Dry-run mode"
-                  description="Recommended for new accounts — logs what would be claimed without redeeming"
-                />
-                <div className="border-t border-slate-800/80 pt-3 space-y-2.5">
+                <Toggle checked={dryRun} onChange={setDryRun} label="Dry-run mode" description="Recommended for new accounts — logs without claiming" />
+                <div className="space-y-2.5 pt-3" style={{ borderTop: '1px solid var(--border-hairline)' }}>
                   <Toggle checked={includeFullGames} onChange={setIncludeFullGames} label="Claim full games" />
                   <Toggle checked={includeDlc} onChange={setIncludeDlc} label="Claim DLC & add-ons" />
                   <Toggle checked={includeBeta} onChange={setIncludeBeta} label="Include beta / playtests" />
@@ -288,9 +287,9 @@ export function AccountModal({
                 </div>
               </div>
 
-              <div className="space-y-2.5 rounded-xl border border-indigo-500/20 bg-[#080b12]/70 p-3.5">
+              <div className="space-y-2.5 rounded-2xl p-4" style={{ background: 'var(--bg-input)', border: '1px solid var(--accent-border)' }}>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-indigo-200">Optional: Encrypted Auto-Sign-In Credentials</div>
+                  <div className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>Optional: Encrypted Auto-Sign-In</div>
                   {hasSavedCreds && account && (
                     <button
                       type="button"
@@ -300,14 +299,14 @@ export function AccountModal({
                         setCredEmail('');
                         onSaved();
                       }}
-                      className="text-[11px] font-medium text-rose-300 hover:underline"
+                      className="text-[11px] font-medium text-rose-400 hover:underline"
                     >
                       Remove saved
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  Optional. Stored encrypted with AES-256-GCM + HKDF for one-click <strong>Auto-Fill &amp; Sign In</strong> inside Remote Browser (noVNC). Leave blank to only use OAuth tokens.
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Sealed with AES-256-GCM + HKDF for one-click <strong>Auto-Fill &amp; Sign In</strong> in Remote Browser.
                 </p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
@@ -315,33 +314,33 @@ export function AccountModal({
                     onChange={(e) => setCredEmail(e.target.value)}
                     placeholder="Login email / username"
                     autoComplete="off"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-500"
+                    className="vault-input w-full rounded-xl px-3 py-2 text-xs"
                   />
                   <input
                     type="password"
                     value={credPassword}
                     onChange={(e) => setCredPassword(e.target.value)}
-                    placeholder={hasSavedCreds ? '•••••••• (saved — enter to replace)' : 'Password (encrypted)'}
+                    placeholder={hasSavedCreds ? '•••••••• (saved)' : 'Password (encrypted)'}
                     autoComplete="new-password"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-500"
+                    className="vault-input w-full rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
               </div>
 
               {mode === 'edit' && (
-                <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#080b12]/70 p-3.5">
+                <div className="space-y-2.5 rounded-2xl p-4" style={{ background: 'var(--bg-input)', border: '1px solid var(--border-hairline)' }}>
                   <Toggle
                     checked={overrideEnabled}
                     onChange={setOverrideEnabled}
                     label="Per-account daily schedule override"
-                    description="Run this account at its own time instead of the global schedule"
+                    description="Run this account at its own time"
                   />
                   {overrideEnabled && (
                     <input
                       type="time"
                       value={overrideTime}
                       onChange={(e) => setOverrideTime(e.target.value)}
-                      className="rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-1.5 font-mono text-xs text-slate-100"
+                      className="vault-input rounded-xl px-3 py-1.5 font-mono text-xs"
                     />
                   )}
                 </div>
@@ -349,41 +348,37 @@ export function AccountModal({
             </>
           ) : account?.provider === 'epic' ? (
             <div className="space-y-4">
-              <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3.5 text-xs text-indigo-100">
-                Sign in with your own browser (or the Remote Browser noVNC tab) and paste either the <code className="font-mono">authorizationCode</code> or the entire JSON response. Claimora encrypts the resulting tokens with AES-256-GCM and never stores passwords.
-              </div>
-
-              <div className="space-y-2.5 rounded-xl border border-slate-700/80 bg-[#080b12]/80 p-3.5">
-                <div className="text-xs font-semibold text-slate-100">Recommended: Authorization Code Flow</div>
-                <ol className="list-decimal space-y-1 pl-4 text-[11px] text-slate-400">
+              <div className="space-y-2.5 rounded-2xl p-4" style={{ background: 'var(--bg-input)', border: '1px solid var(--border-hairline)' }}>
+                <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Recommended: Authorization Code Flow</div>
+                <ol className="list-decimal space-y-1 pl-4 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                   <li>
                     <a
                       href="https://www.epicgames.com/id/api/redirect?clientId=34a02cf8f4414e29b15921876da36f9a&responseType=code"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-indigo-300 hover:underline"
+                      className="inline-flex items-center gap-1 font-medium hover:underline"
+                      style={{ color: 'var(--accent)' }}
                     >
                       Open Epic Authorization Page <ExternalLink className="h-3 w-3" />
-                    </a>{' '}
-                    (sign in if prompted).
+                    </a>
                   </li>
-                  <li>Copy the entire JSON output (or just the <code className="font-mono">authorizationCode</code> value).</li>
-                  <li>Paste it below and click <strong>Connect & Save</strong>.</li>
+                  <li>Copy the JSON output (or just <code className="font-mono">authorizationCode</code>).</li>
+                  <li>Paste below and click <strong>Connect &amp; Save</strong>.</li>
                 </ol>
                 <div className="flex gap-2 pt-1">
                   <input
                     value={epicAuthCode}
                     onChange={(e) => setEpicAuthCode(e.target.value)}
                     placeholder='Paste code or {"authorizationCode":"..."}'
-                    className="flex-1 rounded-lg border border-slate-700 bg-[#0f1522] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-indigo-500"
+                    className="vault-input flex-1 rounded-xl px-3 py-2 font-mono text-xs"
                   />
                   <button
                     type="button"
                     disabled={busy || !epicAuthCode.trim()}
                     onClick={() => completeEpic('authorization_code', epicAuthCode)}
-                    className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                    className="vault-btn-accent rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
                   >
-                    Connect & Save
+                    Connect
                   </button>
                 </div>
               </div>
@@ -394,33 +389,31 @@ export function AccountModal({
                   onClose();
                   onOpenBrowser(account.id);
                 }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-400"
+                className="vault-btn-primary flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold"
               >
                 <Monitor className="h-4 w-4" />
-                One-Click Sign In via Remote Browser (noVNC)
+                One-Click Sign In via Remote Browser
               </button>
 
-              <div className="border-t border-slate-800 pt-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={startEpicDeviceAuth}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900/60 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 disabled:opacity-50"
-                >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-                  Try Legacy Device Authorization Flow
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={startEpicDeviceAuth}
+                className="vault-btn-ghost flex w-full items-center justify-center gap-2 rounded-full px-3 py-2 text-xs disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                Try Legacy Device Authorization Flow
+              </button>
 
               {epicChallenge && (
-                <div className="space-y-3 rounded-xl border border-slate-700 bg-[#080b12] p-3.5">
-                  <div className="text-xs text-slate-400">User verification code:</div>
-                  <div className="font-mono text-xl font-bold tracking-widest text-cyan-300">{epicChallenge.userCode}</div>
+                <div className="space-y-3 rounded-2xl p-4" style={{ background: 'var(--bg-input)', border: '1px solid var(--border-hairline)' }}>
+                  <div className="font-mono text-2xl font-bold tracking-widest" style={{ color: 'var(--accent)' }}>{epicChallenge.userCode}</div>
                   <a
                     href={epicChallenge.verificationUriComplete}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-300 hover:underline"
+                    className="inline-flex items-center gap-1.5 text-xs hover:underline"
+                    style={{ color: 'var(--accent)' }}
                   >
                     Open Epic authorization page <ExternalLink className="h-3 w-3" />
                   </a>
@@ -428,7 +421,7 @@ export function AccountModal({
                     type="button"
                     disabled={busy}
                     onClick={() => completeEpic('device_code', epicChallenge.deviceCode)}
-                    className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                    className="vault-btn-accent w-full rounded-full py-2 text-xs font-semibold"
                   >
                     Complete Connection
                   </button>
@@ -437,37 +430,35 @@ export function AccountModal({
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-3.5 text-xs text-sky-100">
-                Steam authentication uses the native Steam CM client protocol (`steam-user`). Your password is sent once to request a refresh token and is <strong>never stored</strong>.
+              <div className="rounded-2xl p-3.5 text-xs" style={{ background: 'var(--bg-input)', border: '1px solid var(--border-hairline)', color: 'var(--text-secondary)' }}>
+                Uses Steam&apos;s native CM client protocol. Your password is used once to issue a refresh token and is <strong>never stored</strong> unless you opt in to encrypted auto-fill.
               </div>
-
               <div className="space-y-2.5">
                 <input
                   value={steamUser}
                   onChange={(e) => setSteamUser(e.target.value)}
                   placeholder="Steam username"
-                  className="w-full rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-sm text-slate-100"
+                  className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
                 <input
                   type="password"
                   value={steamPassword}
                   onChange={(e) => setSteamPassword(e.target.value)}
-                  placeholder="Password (used once, never saved)"
-                  className="w-full rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-sm text-slate-100"
+                  placeholder="Password"
+                  className="vault-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
                 <input
                   value={steamGuardCode}
                   onChange={(e) => setSteamGuardCode(e.target.value)}
-                  placeholder="Steam Guard email or authenticator code (optional)"
-                  className="w-full rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 font-mono text-sm text-slate-100"
+                  placeholder="Steam Guard email / TOTP code (optional)"
+                  className="vault-input w-full rounded-xl px-3.5 py-2.5 font-mono text-sm"
                 />
-
                 {steamGuardPrompt ? (
                   <button
                     type="button"
                     disabled={busy || !steamGuardCode.trim()}
                     onClick={handleSubmitGuard}
-                    className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
+                    className="vault-btn-accent w-full rounded-full py-2.5 text-xs font-semibold"
                   >
                     Submit Steam Guard Code
                   </button>
@@ -476,7 +467,7 @@ export function AccountModal({
                     type="button"
                     disabled={busy || !steamUser.trim() || !steamPassword}
                     onClick={handleSteamLogin}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                    className="vault-btn-primary flex w-full items-center justify-center gap-2 rounded-full py-2.5 text-xs font-semibold disabled:opacity-50"
                   >
                     {busy && <Loader2 className="h-4 w-4 animate-spin" />}
                     Connect Steam Account
@@ -484,47 +475,29 @@ export function AccountModal({
                 )}
               </div>
 
-              <div className="space-y-2 border-t border-slate-800 pt-3">
-                <label className="block text-xs font-medium text-slate-400">Or import an existing Steam refresh token</label>
+              <div className="space-y-2 pt-3" style={{ borderTop: '1px solid var(--border-hairline)' }}>
+                <label className="block text-xs" style={{ color: 'var(--text-muted)' }}>Or import an existing Steam refresh token</label>
                 <input
                   value={steamRefreshToken}
                   onChange={(e) => setSteamRefreshToken(e.target.value)}
-                  placeholder="eyAidHlwIjogIkpXVCIsICJhbGciOiAiRWREU0EiIH0..."
-                  className="w-full rounded-lg border border-slate-700 bg-[#080b12] px-3 py-2 font-mono text-xs text-slate-100"
+                  placeholder="eyAidHlwIjogIkpXVCIs..."
+                  className="vault-input w-full rounded-xl px-3 py-2 font-mono text-xs"
                 />
                 <button
                   type="button"
                   disabled={busy || !steamRefreshToken.trim()}
                   onClick={handleImportSteamToken}
-                  className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-600 disabled:opacity-50"
+                  className="vault-btn-ghost rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50"
                 >
-                  Encrypt & Save Refresh Token
+                  Encrypt &amp; Save Token
                 </button>
               </div>
-
-              {account && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenBrowser(account.id);
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/70 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/40"
-                >
-                  <Monitor className="h-3.5 w-3.5 text-cyan-300" />
-                  Fallback: Open Isolated Remote Browser (noVNC)
-                </button>
-              )}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
-          >
+        <div className="flex items-center justify-end gap-2 px-6 py-4" style={{ borderTop: '1px solid var(--border-hairline)' }}>
+          <button type="button" onClick={onClose} className="vault-btn-ghost rounded-full px-4 py-2 text-xs font-medium">
             {mode === 'auth' ? 'Close' : 'Cancel'}
           </button>
           {mode !== 'auth' && (
@@ -532,7 +505,7 @@ export function AccountModal({
               type="button"
               disabled={busy}
               onClick={handleSave}
-              className="rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+              className="vault-btn-primary rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-50"
             >
               {busy ? 'Saving...' : mode === 'create' ? 'Create Account' : 'Save Changes'}
             </button>

@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, Search, ExternalLink, AlertTriangle, Sparkles, GitMerge, X } from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { RefreshCw, Search, ExternalLink, AlertTriangle, Sparkles, GitMerge, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../api';
 import type { CanonicalOfferRecord, DedupReviewRecord, SourceHealthRecord } from '../types';
 import { GameCard } from '../components/GameCard';
-import { EmptyState } from '../components/ui';
+import { EmptyState, SkeletonCard } from '../components/ui';
 
 export function FreeGamesPage() {
   const [offers, setOffers] = useState<CanonicalOfferRecord[]>([]);
@@ -18,6 +18,7 @@ export function FreeGamesPage() {
   const [source, setSource] = useState('all');
   const [contentType, setContentType] = useState('all');
   const [status, setStatus] = useState('all');
+  const [sortBy, setSortBy] = useState<'ending_soon' | 'newest' | 'alpha'>('ending_soon');
   const [showReviews, setShowReviews] = useState(false);
 
   const load = useCallback(async () => {
@@ -37,9 +38,26 @@ export function FreeGamesPage() {
   }, [search, store, source, contentType, status]);
 
   useEffect(() => {
-    const t = setTimeout(() => void load(), 180);
+    const t = setTimeout(() => void load(), 160);
     return () => clearTimeout(t);
   }, [load]);
+
+  const sortedOffers = useMemo(() => {
+    const copy = [...offers];
+    if (sortBy === 'alpha') {
+      copy.sort((a, b) => a.canonicalTitle.localeCompare(b.canonicalTitle));
+    } else if (sortBy === 'newest') {
+      copy.sort((a, b) => b.firstSeenAt.localeCompare(a.firstSeenAt));
+    } else {
+      copy.sort((a, b) => {
+        if (!a.endsAt && !b.endsAt) return 0;
+        if (!a.endsAt) return 1;
+        if (!b.endsAt) return -1;
+        return Date.parse(a.endsAt) - Date.parse(b.endsAt);
+      });
+    }
+    return copy;
+  }, [offers, sortBy]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -57,196 +75,200 @@ export function FreeGamesPage() {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white">Free Games & DLC Discovery</h2>
-          <p className="text-sm text-slate-400">
-            Cross-source deduplicated offers showing one canonical card with the primary claim URL and <code className="font-mono text-cyan-300">+</code> pills for every alternate source.
+          <h2 className="font-display text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            Discover
+          </h2>
+          <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
+            <span className="font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>{sortedOffers.length}</span> deduplicated offers · primary claim link + interactive <code className="font-mono" style={{ color: 'var(--accent)' }}>+</code> source pills.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {reviews.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowReviews((s) => !s)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
-            >
-              <AlertTriangle className="h-3.5 w-3.5" />
-              {reviews.length} Match Review{reviews.length > 1 ? 's' : ''}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleRefresh}
-            disabled={refreshing}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh Sources
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleRefresh}
+          disabled={refreshing}
+          className="vault-btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          Refresh Feeds
+        </button>
       </div>
 
-      {/* Fuzzy Match Manual Review Queue */}
-      {showReviews && reviews.length > 0 && (
-        <div className="space-y-2.5 rounded-2xl border border-amber-500/30 bg-[#121824] p-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-amber-200">Uncertain Fuzzy Matches (Manual Review)</h3>
-            <button type="button" onClick={() => setShowReviews(false)} className="text-slate-400 hover:text-white">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          {reviews.map((rev) => (
-            <div key={rev.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#080b12]/80 p-3 text-xs">
-              <div>
-                <div className="font-medium text-slate-100">
-                  “{rev.leftTitle}” <span className="text-slate-500">({rev.leftSource})</span> ↔ “{rev.rightTitle}”{' '}
-                  <span className="text-slate-500">({rev.rightSource})</span>
+      {/* Collapsible Fuzzy Review Queue */}
+      {reviews.length > 0 && (
+        <div
+          className="overflow-hidden rounded-2xl"
+          style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-border)' }}
+        >
+          <button
+            type="button"
+            onClick={() => setShowReviews((s) => !s)}
+            className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold"
+            style={{ color: 'var(--accent)' }}
+          >
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4" />
+              {reviews.length} uncertain match{reviews.length > 1 ? 'es' : ''} waiting for manual review
+            </span>
+            {showReviews ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
+          {showReviews && (
+            <div className="space-y-2 border-t px-4 py-3" style={{ borderColor: 'var(--accent-border)' }}>
+              {reviews.map((rev) => (
+                <div
+                  key={rev.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs"
+                  style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-hairline)' }}
+                >
+                  <div>
+                    <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      “{rev.leftTitle}”
+                    </span>{' '}
+                    <span style={{ color: 'var(--text-muted)' }}>({rev.leftSource})</span> ↔{' '}
+                    <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      “{rev.rightTitle}”
+                    </span>{' '}
+                    <span style={{ color: 'var(--text-muted)' }}>({rev.rightSource})</span>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>{rev.reason}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleReview(rev.id, 'merge')}
+                      className="vault-btn-accent inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold"
+                    >
+                      <GitMerge className="h-3 w-3" /> Merge
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleReview(rev.id, 'dismiss')}
+                      className="vault-btn-ghost rounded-full px-3 py-1 text-[11px]"
+                    >
+                      Keep Separate
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-0.5 text-slate-400">{rev.reason}</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleReview(rev.id, 'merge')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
-                >
-                  <GitMerge className="h-3 w-3" /> Merge
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleReview(rev.id, 'dismiss')}
-                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
-                >
-                  Keep Separate
-                </button>
-              </div>
+              ))}
             </div>
-          ))}
+          )}
         </div>
       )}
 
-      {/* Filter Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/90 bg-[#0f1522] p-4">
-        <div className="flex flex-wrap items-center gap-3">
+      {/* Sticky Glass Filter Toolbar */}
+      <div className="vault-glass sticky top-[72px] z-30 space-y-3 rounded-2xl p-3.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search free games, DLC, loot..."
-              className="w-full rounded-xl border border-slate-700 bg-[#080b12] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-indigo-500"
+              className="vault-input w-full rounded-full py-2 pl-10 pr-4 text-sm"
             />
           </div>
 
-          <select
-            value={store}
-            onChange={(e) => setStore(e.target.value)}
-            className="rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-xs text-slate-200 outline-none focus:border-indigo-500"
-          >
+          <select value={store} onChange={(e) => setStore(e.target.value)} className="vault-input rounded-full px-3.5 py-2 text-xs">
             <option value="all">All Stores</option>
-            {stores.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
+            {stores.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
 
-          <select
-            value={contentType}
-            onChange={(e) => setContentType(e.target.value)}
-            className="rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-xs text-slate-200 outline-none focus:border-indigo-500"
-          >
+          <select value={contentType} onChange={(e) => setContentType(e.target.value)} className="vault-input rounded-full px-3.5 py-2 text-xs">
             <option value="all">All Types</option>
             <option value="game">Full Games</option>
-            <option value="dlc">DLC & Add-ons</option>
-            <option value="beta">Betas / Playtests</option>
-            <option value="loot">In-Game Loot</option>
+            <option value="dlc">DLC</option>
+            <option value="beta">Beta</option>
+            <option value="loot">Loot</option>
           </select>
 
-          <select
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            className="rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 text-xs text-slate-200 outline-none focus:border-indigo-500"
-          >
-            <option value="all">Active & Ending Soon</option>
-            <option value="ending_soon">Ending Soon (&lt;48h)</option>
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className="vault-input rounded-full px-3.5 py-2 text-xs">
+            <option value="all">Active</option>
+            <option value="ending_soon">Ending Soon</option>
             <option value="expired">Expired</option>
+          </select>
+
+          <select value={sortBy} onChange={(e) => setSortBy(e.target.value as any)} className="vault-input rounded-full px-3.5 py-2 text-xs">
+            <option value="ending_soon">Sort: Ending Soon</option>
+            <option value="newest">Sort: Newest</option>
+            <option value="alpha">Sort: A → Z</option>
           </select>
         </div>
 
-        {/* Source Filter Chips */}
+        {/* Source Chips */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSource('all')}
-            className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
-              source === 'all' ? 'bg-indigo-500 text-white' : 'bg-slate-800/80 text-slate-400 hover:text-slate-200'
-            }`}
+            className="rounded-full px-3 py-1 text-[11px] font-medium transition"
+            style={{
+              background: source === 'all' ? 'var(--btn-primary-bg)' : 'transparent',
+              color: source === 'all' ? 'var(--btn-primary-fg)' : 'var(--text-secondary)',
+              border: `1px solid ${source === 'all' ? 'transparent' : 'var(--border-hairline)'}`,
+            }}
           >
-            All Sources ({offers.length})
+            All Sources
           </button>
           {sources
             .filter((s) => s.enabled)
-            .map((s) => (
-              <button
-                key={s.sourceId}
-                type="button"
-                onClick={() => setSource(source === s.sourceId ? 'all' : s.sourceId)}
-                className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                  source === s.sourceId
-                    ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-700/80 bg-[#080b12]/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
-                }`}
-              >
-                {s.sourceName}
-                <span className="ml-1.5 font-mono text-[10px] opacity-70">{s.offersFound}</span>
-              </button>
-            ))}
+            .map((s) => {
+              const active = source === s.sourceId;
+              return (
+                <button
+                  key={s.sourceId}
+                  type="button"
+                  onClick={() => setSource(active ? 'all' : s.sourceId)}
+                  className="rounded-full px-2.5 py-1 text-[11px] font-medium transition"
+                  style={{
+                    background: active ? 'var(--accent-soft)' : 'transparent',
+                    color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                    border: `1px solid ${active ? 'var(--accent-border)' : 'var(--border-hairline)'}`,
+                  }}
+                >
+                  {s.sourceName}
+                  <span className="ml-1.5 font-mono text-[10px] tabular-nums opacity-65">{s.offersFound}</span>
+                </button>
+              );
+            })}
         </div>
       </div>
 
-      {/* Results Grid */}
+      {/* Storefront Gallery */}
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-            <div key={i} className="h-80 animate-pulse rounded-2xl border border-slate-800 bg-[#0f1522]" />
-          ))}
+        <div className="vault-grid-discover">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => <SkeletonCard key={i} />)}
         </div>
-      ) : offers.length === 0 ? (
+      ) : sortedOffers.length === 0 ? (
         <EmptyState
           icon={<Sparkles className="h-6 w-6" />}
-          title="No matching free offers found"
-          description="Try clearing filters or click Refresh Sources to fetch the latest deals from Epic, Steam, GamerPower, r/FreeGameFindings, and storefront watchers."
+          title="No matching free offers"
+          description="Try adjusting your filters or refresh feeds to fetch the latest deals from all connected storefronts."
           action={
-            <button
-              type="button"
-              onClick={handleRefresh}
-              className="rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400"
-            >
-              Refresh Sources
+            <button type="button" onClick={handleRefresh} className="vault-btn-primary rounded-full px-5 py-2.5 text-xs font-semibold">
+              Refresh Feeds
             </button>
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {offers.map((offer) => (
-            <GameCard key={offer.id} offer={offer} />
-          ))}
+        <div className="vault-grid-discover">
+          {sortedOffers.map((offer) => <GameCard key={offer.id} offer={offer} />)}
         </div>
       )}
 
-      {/* Required GamerPower Attribution */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-[#0f1522]/60 px-4 py-2.5 text-xs text-slate-400">
-        <span>Community giveaway aggregation includes data from GamerPower.com (no API key required, attributed per terms).</span>
+      {/* Attribution */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 pt-4 text-xs"
+        style={{ borderTop: '1px solid var(--border-hairline)', color: 'var(--text-muted)' }}
+      >
+        <span>Discovery includes community giveaway data from GamerPower.com (attributed per terms).</span>
         <a
           href="https://www.gamerpower.com/"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 font-medium text-indigo-300 hover:underline"
+          className="inline-flex items-center gap-1 transition hover:opacity-80"
+          style={{ color: 'var(--text-secondary)' }}
         >
-          Visit GamerPower.com <ExternalLink className="h-3 w-3" />
+          GamerPower.com <ExternalLink className="h-3 w-3" />
         </a>
       </div>
     </div>
