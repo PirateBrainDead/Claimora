@@ -47,13 +47,16 @@ export function RemoteBrowserPage({
   const [relaunching, setRelaunching] = useState(false);
   const [autoFilling, setAutoFilling] = useState(false);
   const [manualCode, setManualCode] = useState('');
+  const [activeProfileAccountId, setActiveProfileAccountId] = useState<string | null>(null);
   const [browserHealth, setBrowserHealth] = useState<{ running: boolean; logTail: string | null } | null>(null);
 
   const selectedAccount = accounts.find((a) => a.id === selectedId) ?? null;
+  const activeProfileAccount = accounts.find((a) => a.id === activeProfileAccountId) ?? null;
 
   const refreshStatus = async () => {
     const st = await api.getNoVncStatus();
     setNovncEnabled(st.enabled);
+    setActiveProfileAccountId(st.activeAccountId ?? null);
     if (st.browser) setBrowserHealth({ running: st.browser.running, logTail: st.browser.logTail });
     if (st.activeSessions.length > 0 && !session) setSession(st.activeSessions[0]);
   };
@@ -68,16 +71,19 @@ export function RemoteBrowserPage({
     if (initialAccountId) setSelectedId(initialAccountId);
   }, [initialAccountId]);
 
-  const handleRelaunch = async () => {
+  const handleRelaunch = async (overrideAccountId?: string) => {
+    const targetAccId = overrideAccountId || selectedId;
+    const targetAcc = accounts.find((a) => a.id === targetAccId) ?? null;
     setRelaunching(true);
     setError(null);
     setNotice(null);
     try {
       const target =
-        selectedAccount?.provider === 'steam'
+        targetAcc?.provider === 'steam'
           ? 'https://store.steampowered.com/login/'
           : 'https://store.epicgames.com/en-US/login';
-      const res = await api.relaunchNoVncBrowser(target);
+      const res = await api.relaunchNoVncBrowser(target, targetAccId || undefined);
+      setActiveProfileAccountId(res.activeAccountId ?? targetAccId ?? null);
       setNotice(res.message);
       await refreshStatus();
     } catch (err) {
@@ -88,6 +94,24 @@ export function RemoteBrowserPage({
     }
   };
 
+  const handleSwitchAccount = async (nextAccountId: string) => {
+    setSelectedId(nextAccountId);
+    if (!nextAccountId || !novncEnabled) return;
+    // Automatically switch Chromium to this account's isolated profile!
+    if (session?.status === 'active' || activeProfileAccountId !== nextAccountId) {
+      const res = await api.startNoVncSession(nextAccountId).catch((err) => {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      });
+      if (res?.session) {
+        setSession(res.session);
+        setActiveProfileAccountId(nextAccountId);
+        const accLabel = accounts.find((a) => a.id === nextAccountId)?.label ?? nextAccountId;
+        setNotice(`Switched isolated browser profile to "${accLabel}".`);
+      }
+    }
+  };
+
   const handleLaunch = async () => {
     if (!selectedId) return;
     setError(null);
@@ -95,6 +119,8 @@ export function RemoteBrowserPage({
     try {
       const res = await api.startNoVncSession(selectedId);
       setSession(res.session);
+      setActiveProfileAccountId(selectedId);
+      setNotice(res.session.message);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -237,7 +263,7 @@ export function RemoteBrowserPage({
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={selectedId}
-            onChange={(e) => setSelectedId(e.target.value)}
+            onChange={(e) => void handleSwitchAccount(e.target.value)}
             className="vault-input min-w-[200px] rounded-full px-4 py-2 text-xs"
           >
             <option value="">Select account...</option>
@@ -247,6 +273,16 @@ export function RemoteBrowserPage({
               </option>
             ))}
           </select>
+
+          {activeProfileAccount && (
+            <span
+              className="hidden rounded-full px-2.5 py-1 font-mono text-[10px] sm:inline-flex"
+              style={{ background: 'rgba(16,185,129,0.12)', color: '#34d399' }}
+              title="Active isolated Chromium profile directory"
+            >
+              Profile: {activeProfileAccount.label}
+            </span>
+          )}
 
           <button
             type="button"

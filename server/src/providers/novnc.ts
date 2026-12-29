@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AppConfig } from '../config.js';
@@ -21,11 +22,21 @@ interface CdpTarget {
 
 export class NoVncManager {
   private sessions = new Map<string, NoVncSessionRecord>();
+  private activeAccountId: string | null = null;
+  private activeProfileDir: string | null = null;
 
   constructor(private readonly cfg: AppConfig) {}
 
   isAvailable(): boolean {
     return this.cfg.novncEnabled;
+  }
+
+  getActiveAccountId(): string | null {
+    return this.activeAccountId;
+  }
+
+  public getAccountBrowserProfileDir(account: AccountRecord): string {
+    return path.join(account.sessionDir, 'browser');
   }
 
   async getStatus() {
@@ -34,6 +45,8 @@ export class NoVncManager {
       enabled: this.cfg.novncEnabled,
       port: this.cfg.novncPort,
       publicUrl: this.cfg.novncPublicUrl,
+      activeAccountId: this.activeAccountId,
+      activeProfileDir: this.activeProfileDir,
       browser,
       activeSessions: Array.from(this.sessions.values()).filter((s) => s.status === 'active' || s.status === 'starting'),
     };
@@ -60,29 +73,66 @@ export class NoVncManager {
     };
   }
 
-  async relaunchBrowser(url = 'https://store.epicgames.com/en-US/login'): Promise<{ launched: boolean; message: string; logTail: string | null }> {
+  async relaunchBrowser(
+    url = 'https://store.epicgames.com/en-US/login',
+    account?: AccountRecord | null
+  ): Promise<{ launched: boolean; message: string; activeAccountId: string | null; logTail: string | null }> {
     if (!this.cfg.novncEnabled) {
       throw new Error('noVNC is disabled');
     }
     if (!fs.existsSync('/usr/local/bin/claimora-launch-browser')) {
       throw new Error('Browser launcher script not found in container.');
     }
-    await execFileAsync('/usr/local/bin/claimora-launch-browser', [url], { env: X_ENV });
-    await new Promise((r) => setTimeout(r, 2500));
-    const health = await this.getBrowserHealth();
+    const profileDir = account ? this.getAccountBrowserProfileDir(account) : path.join(this.cfg.sessionsDir, 'interactive');
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    await execFileAsync('/usr/local/bin/claimora-launch-browser', [url, profileDir], { env: X_ENV, timeout: 15_000 });
+    this.activeAccountId = account?.id ?? null;
+    this.activeProfileDir = profileDir;
+
+    // Wait up to 6s for Chromium CDP endpoint to come online
+    let health = await this.getBrowserHealth();
+    for (let i = 0; i < 8 && !health.running; i++) {
+      await new Promise((r) => setTimeout(r, 600));
+      health = await this.getBrowserHealth();
+    }
     if (health.running) {
-      return { launched: true, message: 'Sandboxed Chromium relaunched and ready!', logTail: health.logTail };
+      return {
+        launched: true,
+        activeAccountId: this.activeAccountId,
+        message: account
+          ? `Switched isolated browser profile to "${account.label}"`
+          : 'Sandboxed Chromium relaunched and ready!',
+        logTail: health.logTail,
+      };
     }
     return {
       launched: false,
+      activeAccountId: this.activeAccountId,
       message:
-        'Sandboxed Chromium exited immediately. Make sure your container has "--security-opt seccomp=unconfined" in Unraid Extra Parameters (required to run Chromium sandboxed inside Docker without --no-sandbox).',
+        'Sandboxed Chromium exited immediately. Make sure your container has "--security-opt seccomp=unconfined" in Unraid Extra Parameters.',
       logTail: health.logTail,
     };
   }
 
-  startSession(account: AccountRecord, reqHost?: string): NoVncSessionRecord {
-    fs.mkdirSync(account.sessionDir, { recursive: true });
+  /**
+   * Ensures Chromium is running with this exact account's isolated profile directory
+   * before performing interactive auth or automated claims.
+   */
+  async ensureAccountProfile(account: AccountRecord, targetUrl: string): Promise<boolean> {
+    if (!this.cfg.novncEnabled) return false;
+    const expectedProfile = this.getAccountBrowserProfileDir(account);
+    const health = await this.getBrowserHealth();
+    if (health.running && this.activeAccountId === account.id && this.activeProfileDir === expectedProfile) {
+      return true;
+    }
+    const res = await this.relaunchBrowser(targetUrl, account);
+    return res.launched;
+  }
+
+  async startSession(account: AccountRecord, reqHost?: string): Promise<NoVncSessionRecord> {
+    const profileDir = this.getAccountBrowserProfileDir(account);
+    fs.mkdirSync(profileDir, { recursive: true });
 
     const targetUrl =
       account.provider === 'epic'
@@ -112,6 +162,13 @@ export class NoVncManager {
       return record;
     }
 
+    // Switch Chromium to THIS account's isolated browser profile directory
+    await this.ensureAccountProfile(account, targetUrl).catch((err) => {
+      logger.warn('novnc', `Could not switch Chromium profile for "${account.label}": ${err instanceof Error ? err.message : String(err)}`, {
+        accountId: account.id,
+      });
+    });
+
     const baseUrl =
       this.cfg.novncPublicUrl ||
       `http://${reqHost ? reqHost.split(':')[0] : 'localhost'}:${this.cfg.novncPort}`;
@@ -124,13 +181,14 @@ export class NoVncManager {
       status: 'active',
       url: vncUrl,
       targetUrl,
-      message: `Connected to remote browser. After signing in, click "Save Signed-In Session" below.`,
+      message: `Isolated profile active for "${account.label}" (${profileDir}). Sign in, then click "Save Signed-In Session".`,
       startedAt: now.toISOString(),
       expiresAt,
     };
     this.sessions.set(id, record);
-    logger.info('novnc', `Started noVNC session ${id} for "${account.label}" (${account.provider})`, {
+    logger.info('novnc', `Started isolated noVNC session ${id} for "${account.label}" (${account.provider})`, {
       accountId: account.id,
+      meta: { profileDir },
     });
     return record;
   }
@@ -418,7 +476,7 @@ export class NoVncManager {
    * loopback Chromium browser (CDP). NEVER bypasses CAPTCHAs — if a challenge or
    * login screen appears, stops cleanly and notifies the user to finish in noVNC.
    */
-  async claimEpicOfferViaBrowser(claimUrl: string): Promise<{
+  async claimEpicOfferViaBrowser(claimUrl: string, account?: AccountRecord): Promise<{
     outcome: 'claimed' | 'already_owned' | 'skipped' | 'failed';
     reason: string;
     errorCode?: 'CAPTCHA_REQUIRED' | 'SESSION_EXPIRED' | 'MANUAL_CLAIM_REQUIRED' | 'UNAVAILABLE';
@@ -429,6 +487,9 @@ export class NoVncManager {
         reason: 'Remote Browser (noVNC) is disabled. Open Claim URL manually or enable NOVNC_ENABLED=true.',
         errorCode: 'MANUAL_CLAIM_REQUIRED',
       };
+    }
+    if (account) {
+      await this.ensureAccountProfile(account, claimUrl).catch(() => false);
     }
     const target = await this.getPageTarget();
     if (!target?.webSocketDebuggerUrl) {

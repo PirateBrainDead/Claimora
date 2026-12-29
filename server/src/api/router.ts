@@ -359,10 +359,11 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
   });
 
   router.post('/novnc/relaunch', async (req, res) => {
-    const schema = z.object({ url: z.string().url().optional() });
+    const schema = z.object({ url: z.string().url().optional(), accountId: z.string().optional() });
     const parsed = schema.safeParse(req.body ?? {});
     try {
-      const result = await deps.novnc.relaunchBrowser(parsed.success ? parsed.data.url : undefined);
+      const account = parsed.success && parsed.data.accountId ? deps.accounts.getById(parsed.data.accountId) : null;
+      const result = await deps.novnc.relaunchBrowser(parsed.success ? parsed.data.url : undefined, account);
       res.status(result.launched ? 200 : 500).json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -373,7 +374,7 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
     res.json({ sessions: deps.novnc.listSessions() });
   });
 
-  router.post('/novnc/sessions', (req, res) => {
+  router.post('/novnc/sessions', async (req, res) => {
     const schema = z.object({ accountId: z.string().min(1) });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -385,7 +386,7 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
       res.status(404).json({ error: 'Account not found' });
       return;
     }
-    const session = deps.novnc.startSession(account, req.headers.host);
+    const session = await deps.novnc.startSession(account, req.headers.host);
     res.json({ session });
   });
 

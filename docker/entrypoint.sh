@@ -34,21 +34,27 @@ rm -f "${CONFIG_DIR}/sessions/interactive/SingletonLock" \
       "${CONFIG_DIR}/sessions/interactive/SingletonSocket" \
       "${CONFIG_DIR}/sessions/interactive/SingletonCookie" 2>/dev/null || true
 
-# Helper script to (re)launch sandboxed Chromium cleanly with logging (NO --no-sandbox!)
+# Helper script to (re)launch sandboxed Chromium cleanly with PER-ACCOUNT profile isolation (NO --no-sandbox!)
 cat >/usr/local/bin/claimora-launch-browser <<EOF
 #!/usr/bin/env bash
 export DISPLAY=:99
 export HOME="${CONFIG_DIR}"
 export XDG_CONFIG_HOME="${CONFIG_DIR}/.config"
 export XDG_CACHE_HOME="${CONFIG_DIR}/.cache"
-mkdir -p "\${XDG_CONFIG_HOME}" "\${XDG_CACHE_HOME}" "${CONFIG_DIR}/sessions/interactive"
-rm -f "${CONFIG_DIR}/sessions/interactive/SingletonLock" \
-      "${CONFIG_DIR}/sessions/interactive/SingletonSocket" \
-      "${CONFIG_DIR}/sessions/interactive/SingletonCookie" 2>/dev/null || true
-pkill -x chromium 2>/dev/null || true
-sleep 0.5
 TARGET_URL="\${1:-https://store.epicgames.com/en-US/login}"
-echo "[claimora-browser] Launching sandboxed Chromium -> \${TARGET_URL}" > /tmp/chromium.log
+PROFILE_DIR="\${2:-${CONFIG_DIR}/sessions/interactive}"
+mkdir -p "\${XDG_CONFIG_HOME}" "\${XDG_CACHE_HOME}" "\${PROFILE_DIR}"
+# Gracefully close existing Chromium so profile locks release cleanly
+pkill -TERM -x chromium 2>/dev/null || true
+for i in \$(seq 1 10); do
+  pgrep -x chromium >/dev/null 2>&1 || break
+  sleep 0.25
+done
+pkill -KILL -x chromium 2>/dev/null || true
+rm -f "\${PROFILE_DIR}/SingletonLock" \
+      "\${PROFILE_DIR}/SingletonSocket" \
+      "\${PROFILE_DIR}/SingletonCookie" 2>/dev/null || true
+echo "[claimora-browser] Launching sandboxed Chromium -> \${TARGET_URL} (profile: \${PROFILE_DIR})" > /tmp/chromium.log
 nohup chromium \
   --disable-dev-shm-usage \
   --no-first-run \
@@ -59,7 +65,7 @@ nohup chromium \
   --disable-infobars \
   --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port=9222 \
-  --user-data-dir="${CONFIG_DIR}/sessions/interactive" \
+  --user-data-dir="\${PROFILE_DIR}" \
   "\${TARGET_URL}" >> /tmp/chromium.log 2>&1 &
 EOF
 chmod +x /usr/local/bin/claimora-launch-browser

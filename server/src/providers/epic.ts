@@ -394,7 +394,7 @@ export class EpicProvider implements ClaimProvider {
 
     // Best-effort claim via the user's already-signed-in Remote Browser (no CAPTCHA bypass)
     if (this.novnc?.isAvailable()) {
-      const browserRes = await this.novnc.claimEpicOfferViaBrowser(offer.claimUrl);
+      const browserRes = await this.novnc.claimEpicOfferViaBrowser(offer.claimUrl, account);
       return {
         outcome: browserRes.outcome,
         reason: browserRes.reason,

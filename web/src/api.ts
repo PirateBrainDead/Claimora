@@ -150,13 +150,14 @@ export const api = {
       enabled: boolean;
       port: number;
       publicUrl: string | null;
+      activeAccountId?: string | null;
       browser?: { running: boolean; cdpReachable: boolean; logTail: string | null };
       activeSessions: NoVncSessionRecord[];
     }>('/api/novnc/status'),
-  relaunchNoVncBrowser: (url?: string) =>
-    request<{ launched: boolean; message: string; logTail: string | null }>('/api/novnc/relaunch', {
+  relaunchNoVncBrowser: (url?: string, accountId?: string) =>
+    request<{ launched: boolean; message: string; activeAccountId?: string | null; logTail: string | null }>('/api/novnc/relaunch', {
       method: 'POST',
-      body: JSON.stringify(url ? { url } : {}),
+      body: JSON.stringify({ ...(url ? { url } : {}), ...(accountId ? { accountId } : {}) }),
     }),
   startNoVncSession: (accountId: string) =>
     request<{ session: NoVncSessionRecord }>('/api/novnc/sessions', { method: 'POST', body: JSON.stringify({ accountId }) }),
