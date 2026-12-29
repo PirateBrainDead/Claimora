@@ -1,0 +1,577 @@
+import express from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
+import { z } from 'zod';
+import type { AppConfig } from '../config.js';
+import type { ClaimoraDatabase } from '../db/index.js';
+import type { SecretVault } from '../crypto.js';
+import { logger } from '../logger.js';
+import type { SettingsService } from '../services/settingsService.js';
+import type { AccountService } from '../services/accountService.js';
+import type { LibraryService } from '../services/libraryService.js';
+import type { ClaimEngine } from '../services/claimEngine.js';
+import type { ClaimScheduler } from '../services/scheduler.js';
+import type { ImageCacheService } from '../services/imageCache.js';
+import type { DiscoveryManager } from '../discovery/manager.js';
+import type { EpicProvider } from '../providers/epic.js';
+import type { SteamProvider } from '../providers/steam.js';
+import type { NoVncManager } from '../providers/novnc.js';
+import type { ProviderRegistry } from '../providers/registry.js';
+import type { ProviderId } from '../types.js';
+import { attachSseStream } from './sse.js';
+
+export interface ApiDependencies {
+  cfg: AppConfig;
+  db: ClaimoraDatabase;
+  vault: SecretVault;
+  settings: SettingsService;
+  accounts: AccountService;
+  library: LibraryService;
+  claimEngine: ClaimEngine;
+  scheduler: ClaimScheduler;
+  imageCache: ImageCacheService;
+  discovery: DiscoveryManager;
+  epicProvider: EpicProvider;
+  steamProvider: SteamProvider;
+  novnc: NoVncManager;
+  registry: ProviderRegistry;
+}
+
+const createAccountSchema = z.object({
+  provider: z.enum(['epic', 'steam', 'mock']),
+  label: z.string().min(1).max(60),
+  identity: z.string().max(120).nullable().optional(),
+  displayName: z.string().max(120).nullable().optional(),
+  enabled: z.boolean().optional(),
+  dryRun: z.boolean().optional(),
+  claimSettings: z
+    .object({
+      includeFullGames: z.boolean().optional(),
+      includeDlc: z.boolean().optional(),
+      includeBeta: z.boolean().optional(),
+      includeLoot: z.boolean().optional(),
+    })
+    .optional(),
+  scheduleOverride: z
+    .object({
+      enabled: z.boolean(),
+      mode: z.enum(['daily', 'cron']),
+      dailyTime: z.string(),
+      cronExpression: z.string(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const updateAccountSchema = createAccountSchema.partial().omit({ provider: true });
+
+export function createApiRouter(deps: ApiDependencies): express.Router {
+  const router = express.Router();
+
+  // ---- Health & Dashboard ----
+  router.get('/health', (_req, res) => {
+    try {
+      deps.db.raw.prepare('SELECT 1').get();
+      res.json({
+        status: 'ok',
+        app: 'Claimora',
+        version: deps.cfg.version,
+        uptimeSeconds: Math.floor(process.uptime()),
+        configDir: deps.cfg.configDir,
+        novncEnabled: deps.novnc.isAvailable(),
+        runningJobs: deps.claimEngine.getRunningJobCount(),
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(503).json({ status: 'error', error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/dashboard', (_req, res) => {
+    const accounts = deps.accounts.list();
+    const jobs = deps.claimEngine.listJobs(8);
+    const lastJob = jobs[0] ?? null;
+    const offers = deps.discovery.listOffers({ includeExpired: false });
+    const endingSoon = offers.filter((o) => o.status === 'ending_soon').slice(0, 6);
+    const sourceHealth = deps.discovery.getSourceHealth();
+    const pendingReviews = deps.discovery.listPendingReviews().length;
+    const needsAttention = accounts.filter((a) => a.authStatus === 'expired' || a.authStatus === 'reauth_required' || a.authStatus === 'error');
+    const cfg = deps.settings.get();
+
+    const claimedTodayRow = deps.db.raw
+      .prepare(`SELECT COUNT(*) as cnt FROM claim_results WHERE status = 'claimed' AND attempted_at >= ?`)
+      .get(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()) as { cnt: number };
+
+    const totalClaimedRow = deps.db.raw
+      .prepare(`SELECT COUNT(*) as cnt FROM claimed_entitlements WHERE status = 'claimed'`)
+      .get() as { cnt: number };
+
+    res.json({
+      app: 'Claimora',
+      version: deps.cfg.version,
+      timezone: cfg.schedule.timezone,
+      scheduleMode: cfg.schedule.mode,
+      nextScheduledRunAt: deps.scheduler.getNextRunAt(),
+      lastJob,
+      recentJobs: jobs,
+      metrics: {
+        totalAccounts: accounts.length,
+        connectedAccounts: accounts.filter((a) => a.authStatus === 'connected').length,
+        needsAttentionCount: needsAttention.length,
+        totalOwnedGames: deps.library.getTotalCount(),
+        activeFreeOffers: offers.length,
+        endingSoonCount: offers.filter((o) => o.status === 'ending_soon').length,
+        claimedToday: Number(claimedTodayRow?.cnt ?? 0),
+        claimedAllTime: Number(totalClaimedRow?.cnt ?? 0),
+        pendingDedupReviews: pendingReviews,
+        healthySources: sourceHealth.filter((s) => s.lastStatus === 'ok').length,
+        enabledSources: sourceHealth.filter((s) => s.enabled).length,
+      },
+      needsAttention,
+      endingSoon,
+      sourceHealth,
+      lastDiscoveryRefreshAt: deps.discovery.getLastRefreshAt(),
+      discoveryRefreshing: deps.discovery.isRefreshing(),
+      runningJobs: deps.claimEngine.getRunningJobCount(),
+      novncEnabled: deps.novnc.isAvailable(),
+      vault: {
+        algorithm: 'AES-256-GCM + HKDF-SHA256',
+        keySource: deps.vault.keySource,
+        keyFingerprint: deps.vault.getKeyFingerprint(),
+      },
+      attribution: {
+        gamerpower: {
+          label: 'Free game discovery includes data from GamerPower.com',
+          url: 'https://www.gamerpower.com/',
+        },
+      },
+    });
+  });
+
+  // ---- Accounts ----
+  router.get('/accounts', (req, res) => {
+    const provider = req.query.provider as ProviderId | undefined;
+    const list = deps.accounts.list(provider ? { provider } : undefined).map((a) => ({
+      ...a,
+      locked: deps.claimEngine.isAccountLocked(a.id),
+      steamGuardChallenge: a.provider === 'steam' ? deps.steamProvider.getPendingChallenge(a.id) : null,
+    }));
+    res.json({ accounts: list });
+  });
+
+  router.post('/accounts', (req, res) => {
+    const parsed = createAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid account payload', details: parsed.error.flatten() });
+      return;
+    }
+    if (parsed.data.provider === 'mock' && !deps.registry.get('mock')) {
+      res.status(400).json({ error: 'Mock provider is disabled. Set CLAIMORA_ENABLE_MOCK_PROVIDER=true to enable.' });
+      return;
+    }
+    const created = deps.accounts.create(parsed.data);
+    logger.info('accounts', `Created ${created.provider} account "${created.label}" (dryRun=${created.dryRun})`, {
+      accountId: created.id,
+    });
+    deps.scheduler.reload();
+    res.status(201).json({ account: created });
+  });
+
+  router.patch('/accounts/:id', (req, res) => {
+    const parsed = updateAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid update payload', details: parsed.error.flatten() });
+      return;
+    }
+    const updated = deps.accounts.update(req.params.id, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    deps.scheduler.reload();
+    res.json({ account: updated });
+  });
+
+  router.delete('/accounts/:id', (req, res) => {
+    deps.steamProvider.disconnect(req.params.id);
+    const ok = deps.accounts.delete(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    deps.scheduler.reload();
+    logger.info('accounts', `Deleted account ${req.params.id}`);
+    res.json({ deleted: true });
+  });
+
+  // Epic OAuth Device Auth & Authorization Code Exchange
+  router.post('/accounts/:id/epic/device-auth', async (req, res) => {
+    const account = deps.accounts.getById(req.params.id);
+    if (!account || account.provider !== 'epic') {
+      res.status(404).json({ error: 'Epic account not found' });
+      return;
+    }
+    try {
+      const challenge = await deps.epicProvider.startDeviceAuth();
+      res.json({ challenge });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/accounts/:id/epic/complete', async (req, res) => {
+    const account = deps.accounts.getById(req.params.id);
+    if (!account || account.provider !== 'epic') {
+      res.status(404).json({ error: 'Epic account not found' });
+      return;
+    }
+    const schema = z.object({
+      grantType: z.enum(['device_code', 'authorization_code']),
+      code: z.string().min(4),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Provide grantType and code' });
+      return;
+    }
+    const result = await deps.epicProvider.completeOAuthCode(account.id, parsed.data.grantType, parsed.data.code);
+    res.status(result.valid ? 200 : 400).json({ result, account: deps.accounts.getById(account.id) });
+  });
+
+  // Steam Login + Steam Guard + Refresh Token Import
+  router.post('/accounts/:id/steam/login', async (req, res) => {
+    const account = deps.accounts.getById(req.params.id);
+    if (!account || account.provider !== 'steam') {
+      res.status(404).json({ error: 'Steam account not found' });
+      return;
+    }
+    const schema = z.object({
+      accountName: z.string().min(1),
+      password: z.string().min(1),
+      authCode: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Steam accountName and password are required (password is never stored)' });
+      return;
+    }
+    const result = await deps.steamProvider.loginWithCredentials(
+      account.id,
+      parsed.data.accountName,
+      parsed.data.password,
+      parsed.data.authCode
+    );
+    res.json({ result, account: deps.accounts.getById(account.id) });
+  });
+
+  router.post('/accounts/:id/steam/guard', (req, res) => {
+    const schema = z.object({ code: z.string().min(3).max(16) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Valid Steam Guard code is required' });
+      return;
+    }
+    const ok = deps.steamProvider.submitSteamGuardCode(req.params.id, parsed.data.code);
+    if (!ok) {
+      res.status(404).json({ error: 'No active Steam Guard challenge for this account' });
+      return;
+    }
+    res.json({ submitted: true });
+  });
+
+  router.post('/accounts/:id/steam/token', (req, res) => {
+    const account = deps.accounts.getById(req.params.id);
+    if (!account || account.provider !== 'steam') {
+      res.status(404).json({ error: 'Steam account not found' });
+      return;
+    }
+    const schema = z.object({
+      accountName: z.string().min(1),
+      refreshToken: z.string().min(16),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'accountName and refreshToken are required' });
+      return;
+    }
+    deps.steamProvider.importRefreshToken(account.id, parsed.data.accountName, parsed.data.refreshToken);
+    res.json({ stored: true, account: deps.accounts.getById(account.id) });
+  });
+
+  router.post('/accounts/:id/refresh-library', async (req, res) => {
+    const account = deps.accounts.getById(req.params.id);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    const provider = deps.registry.get(account.provider);
+    if (!provider) {
+      res.status(400).json({ error: `Provider ${account.provider} not available` });
+      return;
+    }
+    try {
+      const items = await provider.fetchLibrary(account);
+      const count = deps.library.upsertGames(
+        account.id,
+        items.map((item) => ({ accountId: account.id, provider: account.provider, ...item }))
+      );
+      deps.accounts.markLibrarySync(account.id);
+      logger.info('library', `Synced ${count} owned game(s) for "${account.label}"`, { accountId: account.id });
+      res.json({ synced: count, account: deps.accounts.getById(account.id) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('library', `Library sync failed for "${account.label}": ${msg}`, { accountId: account.id });
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // ---- noVNC Remote Browser Fallback ----
+  router.get('/novnc/status', (_req, res) => {
+    res.json(deps.novnc.getStatus());
+  });
+
+  router.get('/novnc/sessions', (_req, res) => {
+    res.json({ sessions: deps.novnc.listSessions() });
+  });
+
+  router.post('/novnc/sessions', (req, res) => {
+    const schema = z.object({ accountId: z.string().min(1) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'accountId is required' });
+      return;
+    }
+    const account = deps.accounts.getById(parsed.data.accountId);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+    const session = deps.novnc.startSession(account, req.headers.host);
+    res.json({ session });
+  });
+
+  router.delete('/novnc/sessions/:id', (req, res) => {
+    const ok = deps.novnc.stopSession(req.params.id);
+    res.json({ stopped: ok });
+  });
+
+  // ---- Claim Engine Jobs ----
+  router.post('/jobs/run', async (req, res) => {
+    const schema = z.object({
+      scope: z.enum(['all', 'provider', 'account']).default('all'),
+      provider: z.enum(['epic', 'steam', 'mock']).optional(),
+      accountId: z.string().optional(),
+      dryRun: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid job trigger payload' });
+      return;
+    }
+    const { scope, provider, accountId, dryRun } = parsed.data;
+    const trigger = scope === 'account' ? 'manual_account' : scope === 'provider' ? 'manual_provider' : 'manual_all';
+
+    // Run asynchronously for snappy UI feedback unless sync=true requested
+    if (req.query.sync === 'true') {
+      const job = await deps.claimEngine.runJob({
+        trigger,
+        provider: scope === 'provider' ? provider : undefined,
+        accountId: scope === 'account' ? accountId : undefined,
+        forceDryRun: dryRun,
+      });
+      res.json({ job });
+      return;
+    }
+
+    const promise = deps.claimEngine.runJob({
+      trigger,
+      provider: scope === 'provider' ? provider : undefined,
+      accountId: scope === 'account' ? accountId : undefined,
+      forceDryRun: dryRun,
+    });
+    promise.catch((err) => logger.error('jobs', `Background claim job failed: ${String(err)}`));
+    res.status(202).json({ started: true, trigger, scope });
+  });
+
+  router.get('/jobs', (req, res) => {
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
+    res.json({ jobs: deps.claimEngine.listJobs(limit) });
+  });
+
+  router.get('/jobs/:id', (req, res) => {
+    const job = deps.claimEngine.getJobById(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Job not found' });
+      return;
+    }
+    res.json({ job, results: deps.claimEngine.getJobResults(job.id) });
+  });
+
+  // ---- Free Game Discovery ----
+  router.get('/discovery/offers', (req, res) => {
+    const cfg = deps.settings.get();
+    const offers = deps.discovery.listOffers({
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      store: typeof req.query.store === 'string' ? req.query.store : undefined,
+      sourceId: typeof req.query.source === 'string' ? req.query.source : undefined,
+      contentType: typeof req.query.type === 'string' ? req.query.type : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      includeExpired: req.query.includeExpired === 'true' || cfg.discovery.showExpiredOffers,
+    });
+
+    const stores = Array.from(new Set(offers.map((o) => o.store))).sort((a, b) => a.localeCompare(b));
+    res.json({
+      offers,
+      stores,
+      total: offers.length,
+      sources: deps.discovery.getSourceHealth(),
+      adapterMeta: deps.discovery.getAdapterMeta(),
+      lastRefreshAt: deps.discovery.getLastRefreshAt(),
+      refreshing: deps.discovery.isRefreshing(),
+      attribution: {
+        label: 'Data aggregated with GamerPower.com',
+        url: 'https://www.gamerpower.com/',
+      },
+    });
+  });
+
+  router.post('/discovery/refresh', async (_req, res) => {
+    const summary = await deps.discovery.refreshAll();
+    res.json({ summary });
+  });
+
+  router.get('/discovery/reviews', (_req, res) => {
+    res.json({ reviews: deps.discovery.listPendingReviews() });
+  });
+
+  router.post('/discovery/reviews/:id', (req, res) => {
+    const schema = z.object({ action: z.enum(['merge', 'dismiss']) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'action must be "merge" or "dismiss"' });
+      return;
+    }
+    const ok = deps.discovery.resolveReview(req.params.id, parsed.data.action);
+    if (!ok) {
+      res.status(404).json({ error: 'Review item not found' });
+      return;
+    }
+    res.json({ resolved: true, action: parsed.data.action });
+  });
+
+  // ---- Owned Games Library ----
+  router.get('/library', (req, res) => {
+    const accountIdsParam = typeof req.query.accountIds === 'string' ? req.query.accountIds.split(',').filter(Boolean) : undefined;
+    const sortRaw = typeof req.query.sort === 'string' ? req.query.sort : 'alpha_asc';
+    const sort = sortRaw === 'alpha_desc' || sortRaw === 'recent' ? sortRaw : 'alpha_asc';
+
+    const result = deps.library.query({
+      accountId: typeof req.query.accountId === 'string' && req.query.accountId !== 'all' ? req.query.accountId : undefined,
+      accountIds: accountIdsParam,
+      store: typeof req.query.store === 'string' ? req.query.store : undefined,
+      contentType: typeof req.query.type === 'string' ? req.query.type : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      sort,
+    });
+    res.json(result);
+  });
+
+  // ---- Controlled Cover Art Image Cache Proxy ----
+  router.get('/images/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!rawUrl) {
+      res.status(400).end();
+      return;
+    }
+    const cached = await deps.imageCache.getOrFetch(rawUrl);
+    if (!cached) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.sendFile(path.resolve(cached.filePath));
+  });
+
+  // ---- Structured Logs & SSE ----
+  router.get('/logs', (req, res) => {
+    const limit = Math.min(500, Math.max(10, Number(req.query.limit || 200)));
+    const level = typeof req.query.level === 'string' && req.query.level !== 'all' ? req.query.level : null;
+    const component = typeof req.query.component === 'string' && req.query.component !== 'all' ? req.query.component : null;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+    const clauses: string[] = [];
+    const params: any[] = [];
+    if (level) {
+      clauses.push('level = ?');
+      params.push(level);
+    }
+    if (component) {
+      clauses.push('component = ?');
+      params.push(component);
+    }
+    if (search) {
+      clauses.push('LOWER(message) LIKE LOWER(?)');
+      params.push(`%${search}%`);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = deps.db.raw
+      .prepare(`SELECT * FROM logs ${where} ORDER BY id DESC LIMIT ?`)
+      .all(...params, limit) as any[];
+
+    res.json({
+      logs: rows.map((r) => ({
+        id: r.id,
+        level: r.level,
+        component: r.component,
+        accountId: r.account_id ?? null,
+        jobId: r.job_id ?? null,
+        message: r.message,
+        meta: r.meta_json ? JSON.parse(r.meta_json) : null,
+        timestamp: r.timestamp,
+      })),
+    });
+  });
+
+  router.get('/events', (req, res) => {
+    attachSseStream(req, res);
+  });
+
+  // ---- Settings ----
+  router.get('/settings', (_req, res) => {
+    res.json({
+      settings: deps.settings.get(),
+      sources: deps.discovery.getAdapterMeta(),
+      vault: {
+        algorithm: 'AES-256-GCM + HKDF-SHA256',
+        keySource: deps.vault.keySource,
+        keyFingerprint: deps.vault.getKeyFingerprint(),
+      },
+      envTimezone: deps.cfg.tz,
+      novncEnabled: deps.novnc.isAvailable(),
+    });
+  });
+
+  router.put('/settings', (req, res) => {
+    const updated = deps.settings.update(req.body ?? {});
+    deps.scheduler.reload();
+    logger.info('settings', 'Updated Claimora configuration and reloaded scheduler');
+    res.json({ settings: updated, nextScheduledRunAt: deps.scheduler.getNextRunAt() });
+  });
+
+  return router;
+}
+
+export function attachSpaFallback(app: express.Express, webDistDir: string): void {
+  if (!fs.existsSync(path.join(webDistDir, 'index.html'))) {
+    app.get('/', (_req, res) => {
+      res.status(200).send('<h1>Claimora API Running</h1><p>Build the frontend with <code>npm run build:web</code>.</p>');
+    });
+    return;
+  }
+  app.use(express.static(webDistDir, { index: false }));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(webDistDir, 'index.html'));
+  });
+}

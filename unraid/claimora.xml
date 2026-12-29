@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Claimora</Name>
+  <Repository>ghcr.io/piratebraindead/claimora:latest</Repository>
+  <Registry>https://github.com/PirateBrainDead/Claimora/pkgs/container/claimora</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/PirateBrainDead/Claimora/issues</Support>
+  <Project>https://github.com/PirateBrainDead/Claimora</Project>
+  <Overview>Claimora is a self-hosted multi-account free game and DLC vault for Unraid. It discovers freebies across Epic Games Store, Steam, GamerPower, r/FreeGameFindings, IndieGala, PlayStation, Xbox, Fanatical, Humble, Lenovo, Ubisoft, and optional SteamDB; deduplicates offers with primary claim links and alternate source "+" pills; encrypts account tokens at rest (AES-256-GCM); and displays every account's owned library alphabetically with cached cover art.</Overview>
+  <Category>Tools:Utilities MediaApp:Other</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/PirateBrainDead/Claimora/main/unraid/claimora.xml</TemplateURL>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <Description>Self-hosted multi-account Epic &amp; Steam free game discovery, claiming, and owned library manager with encrypted vault and optional noVNC browser-auth fallback.</Description>
+
+  <Config Name="WebUI Port" Target="8080" Default="8080" Mode="tcp" Description="Claimora web interface port." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="noVNC Port (Optional)" Target="6080" Default="6080" Mode="tcp" Description="Optional interactive noVNC browser-auth port (used only when NOVNC_ENABLED=true)." Type="Port" Display="always" Required="false" Mask="false">6080</Config>
+  <Config Name="Config Path" Target="/config" Default="/mnt/user/appdata/claimora" Mode="rw" Description="Persistent storage for SQLite DB, AES-256-GCM master.key, isolated account sessions, and cover art cache." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/claimora</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User ID for file permissions (Unraid default: 99 = nobody)." Type="Variable" Display="always" Required="true" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group ID for file permissions (Unraid default: 100 = users)." Type="Variable" Display="always" Required="true" Mask="false">100</Config>
+  <Config Name="Timezone" Target="TZ" Default="UTC" Mode="" Description="IANA timezone used as default schedule timezone (e.g. America/New_York, Europe/Berlin)." Type="Variable" Display="always" Required="false" Mask="false">UTC</Config>
+  <Config Name="Enable noVNC Fallback" Target="NOVNC_ENABLED" Default="false" Mode="" Description="Set to true to start the embedded Xvfb + x11vnc + noVNC + Chromium desktop for interactive login/CAPTCHA fallback." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Secret Key Override" Target="CLAIMORA_SECRET_KEY" Default="" Mode="" Description="Optional 64-character hex master key. Leave empty to auto-generate /config/master.key on first boot." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="noVNC Public URL" Target="NOVNC_PUBLIC_URL" Default="" Mode="" Description="Optional reverse-proxy URL for noVNC if accessed behind SWAG/NPM/Traefik." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Enable Mock Provider" Target="CLAIMORA_ENABLE_MOCK_PROVIDER" Default="false" Mode="" Description="Enable sandbox mock provider for testing claim engine and scheduler safely." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+</Container>
