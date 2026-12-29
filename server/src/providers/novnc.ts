@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AppConfig } from '../config.js';
 import { logger } from '../logger.js';
@@ -151,19 +151,36 @@ export class NoVncManager {
 
   async setClipboard(text: string): Promise<void> {
     if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
+    // xclip forks into the background to serve the X11 clipboard selection and keeps stdout/stderr open.
+    // Ignoring stdio + unref ensures Node resolves immediately instead of hanging forever!
     await new Promise<void>((resolve, reject) => {
-      const proc = execFile('xclip', ['-selection', 'clipboard', '-in'], { env: X_ENV }, (err) => {
-        if (err) reject(err);
-        else resolve();
+      const proc = spawn('xclip', ['-selection', 'clipboard', '-in', '-loops', '0'], {
+        env: X_ENV,
+        stdio: ['pipe', 'ignore', 'ignore'],
+        detached: true,
+      });
+      const timer = setTimeout(() => resolve(), 1500);
+      proc.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      proc.stdin?.on('finish', () => {
+        clearTimeout(timer);
+        // Give X11 80ms to register selection ownership
+        setTimeout(resolve, 80);
       });
       proc.stdin?.end(text, 'utf8');
+      proc.unref();
     });
   }
 
   async getClipboard(): Promise<string> {
     if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
     try {
-      const { stdout } = await execFileAsync('xclip', ['-selection', 'clipboard', '-out'], { env: X_ENV });
+      const { stdout } = await execFileAsync('xclip', ['-selection', 'clipboard', '-out'], {
+        env: X_ENV,
+        timeout: 3000,
+      });
       return stdout;
     } catch {
       return '';
@@ -174,10 +191,13 @@ export class NoVncManager {
     if (!this.cfg.novncEnabled) throw new Error('noVNC is disabled');
     if (mode === 'paste') {
       await this.setClipboard(text);
-      await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: X_ENV });
+      await execFileAsync('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: X_ENV, timeout: 4000 });
       return;
     }
-    await execFileAsync('xdotool', ['type', '--clearmodifiers', '--delay', '12', '--', text], { env: X_ENV });
+    await execFileAsync('xdotool', ['type', '--clearmodifiers', '--delay', '12', '--', text], {
+      env: X_ENV,
+      timeout: Math.max(8000, text.length * 40),
+    });
   }
 
   // ---- CDP Browser Navigation & One-Click Session Capture ----
@@ -391,5 +411,139 @@ export class NoVncManager {
       ok: false,
       message: 'Could not detect the login inputs on the current page. Click Quick Go → Epic/Steam Login and try again.',
     };
+  }
+
+  /**
+   * Best-effort Epic Games Store free-game claim via the user's already-signed-in
+   * loopback Chromium browser (CDP). NEVER bypasses CAPTCHAs — if a challenge or
+   * login screen appears, stops cleanly and notifies the user to finish in noVNC.
+   */
+  async claimEpicOfferViaBrowser(claimUrl: string): Promise<{
+    outcome: 'claimed' | 'already_owned' | 'skipped' | 'failed';
+    reason: string;
+    errorCode?: 'CAPTCHA_REQUIRED' | 'SESSION_EXPIRED' | 'MANUAL_CLAIM_REQUIRED' | 'UNAVAILABLE';
+  }> {
+    if (!this.cfg.novncEnabled) {
+      return {
+        outcome: 'skipped',
+        reason: 'Remote Browser (noVNC) is disabled. Open Claim URL manually or enable NOVNC_ENABLED=true.',
+        errorCode: 'MANUAL_CLAIM_REQUIRED',
+      };
+    }
+    const target = await this.getPageTarget();
+    if (!target?.webSocketDebuggerUrl) {
+      return {
+        outcome: 'skipped',
+        reason: 'Chromium is not running inside noVNC. Open Remote Browser and sign in first.',
+        errorCode: 'MANUAL_CLAIM_REQUIRED',
+      };
+    }
+
+    const wsUrl = target.webSocketDebuggerUrl;
+    await this.sendCdpCommand(wsUrl, 'Page.navigate', { url: claimUrl });
+    await new Promise((r) => setTimeout(r, 4500));
+
+    const checkAndClickScript = `(async () => {
+      const wait = (ms) => new Promise(r => setTimeout(r, ms));
+      const text = (document.body?.innerText || '').toLowerCase();
+      // Detect signed-out redirect
+      if (location.pathname.includes('/id/login')) {
+        return { state: 'signed_out' };
+      }
+      // Handle age-gate Continue button if shown
+      const ageBtn = Array.from(document.querySelectorAll('button')).find(b => /^(continue|view page)$/i.test(b.innerText.trim()));
+      if (ageBtn) {
+        ageBtn.click();
+        await wait(2000);
+      }
+      // Check if already owned
+      const btns = Array.from(document.querySelectorAll('button, a'));
+      const ownedBtn = btns.find(b => /^(in library|owned)$/i.test((b.innerText || '').trim()));
+      if (ownedBtn) return { state: 'already_owned' };
+
+      // Ensure offer actually appears free before clicking Get
+      const getBtn = btns.find(b => /^get$/i.test((b.innerText || '').trim()));
+      if (!getBtn) {
+        if (text.includes('unavailable') || text.includes('not available in your region')) {
+          return { state: 'unavailable' };
+        }
+        return { state: 'no_get_button' };
+      }
+      getBtn.click();
+      await wait(4500);
+
+      // Check for CAPTCHA / challenge iframes inside checkout — never bypass
+      const hasCaptcha = Array.from(document.querySelectorAll('iframe')).some(f =>
+        /hcaptcha|recaptcha|arkose|challenge|captcha/i.test(f.src || f.title || '')
+      );
+      if (hasCaptcha) return { state: 'captcha' };
+
+      // Look for Place Order button (top document or accessible checkout)
+      const placeOrder = Array.from(document.querySelectorAll('button')).find(b => /place order/i.test((b.innerText || '').trim()));
+      if (placeOrder) {
+        placeOrder.click();
+        await wait(4000);
+        const afterText = (document.body?.innerText || '').toLowerCase();
+        if (afterText.includes('thank you') || afterText.includes('in library') || afterText.includes('receipt')) {
+          return { state: 'claimed' };
+        }
+        const postCaptcha = Array.from(document.querySelectorAll('iframe')).some(f =>
+          /hcaptcha|recaptcha|arkose|challenge|captcha/i.test(f.src || f.title || '')
+        );
+        if (postCaptcha) return { state: 'captcha' };
+        return { state: 'order_clicked' };
+      }
+
+      // Checkout opens in a cross-origin webpurchase iframe which requires user interaction if gated
+      const checkoutIframe = Array.from(document.querySelectorAll('iframe')).some(f => /purchase|checkout/i.test(f.src || ''));
+      if (checkoutIframe) return { state: 'checkout_open' };
+
+      return { state: 'unknown' };
+    })()`;
+
+    const res = await this.sendCdpCommand<{ result?: { value?: { state?: string } } }>(
+      wsUrl,
+      'Runtime.evaluate',
+      { expression: checkAndClickScript, awaitPromise: true, returnByValue: true }
+    );
+    const state = res?.result?.value?.state;
+    switch (state) {
+      case 'already_owned':
+        return { outcome: 'already_owned', reason: 'Already owned in Epic Games Store (verified in browser)' };
+      case 'claimed':
+        return { outcome: 'claimed', reason: 'Claimed via signed-in Epic Remote Browser session!' };
+      case 'order_clicked':
+        return { outcome: 'claimed', reason: 'Clicked Place Order in Remote Browser — verify receipt in Activity/Library.' };
+      case 'signed_out':
+        return {
+          outcome: 'failed',
+          reason: 'Remote Browser is not signed in to Epic Games. Sign in via Remote Browser first.',
+          errorCode: 'SESSION_EXPIRED',
+        };
+      case 'captcha':
+        return {
+          outcome: 'skipped',
+          reason: 'CAPTCHA challenge appeared during checkout (never bypassed). Complete it inside Remote Browser!',
+          errorCode: 'CAPTCHA_REQUIRED',
+        };
+      case 'checkout_open':
+        return {
+          outcome: 'skipped',
+          reason: 'Opened Epic checkout dialog in Remote Browser — click "Place Order" inside noVNC to confirm (respects Epic checkout frame protections).',
+          errorCode: 'MANUAL_CLAIM_REQUIRED',
+        };
+      case 'unavailable':
+        return {
+          outcome: 'skipped',
+          reason: 'Offer is unavailable or region-restricted on this Epic account.',
+          errorCode: 'UNAVAILABLE',
+        };
+      default:
+        return {
+          outcome: 'skipped',
+          reason: 'Could not auto-confirm Epic checkout button. Open the Claim URL or complete inside Remote Browser (noVNC).',
+          errorCode: 'MANUAL_CLAIM_REQUIRED',
+        };
+    }
   }
 }

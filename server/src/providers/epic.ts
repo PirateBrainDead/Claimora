@@ -3,6 +3,7 @@ import { logger } from '../logger.js';
 import type { AccountService } from '../services/accountService.js';
 import type { AccountRecord } from '../types.js';
 import type { ClaimAttemptResult, ClaimProvider, ClaimableOffer, SessionValidationResult } from './types.js';
+import type { NoVncManager } from './novnc.js';
 
 export const EPIC_CLIENT_ID = '34a02cf8f4414e29b15921876da36f9a';
 export const EPIC_AUTH_REDIRECT_URL = `https://www.epicgames.com/id/api/redirect?clientId=${EPIC_CLIENT_ID}&responseType=code`;
@@ -125,7 +126,8 @@ export class EpicProvider implements ClaimProvider {
 
   constructor(
     private readonly accounts: AccountService,
-    private readonly userAgent: string
+    private readonly userAgent: string,
+    private readonly novnc?: NoVncManager
   ) {}
 
   /**
@@ -362,9 +364,20 @@ export class EpicProvider implements ClaimProvider {
       return { outcome: 'already_owned', reason: 'Already owned in Epic library' };
     }
 
+    // Best-effort claim via the user's already-signed-in Remote Browser (no CAPTCHA bypass)
+    if (this.novnc?.isAvailable()) {
+      const browserRes = await this.novnc.claimEpicOfferViaBrowser(offer.claimUrl);
+      return {
+        outcome: browserRes.outcome,
+        reason: browserRes.reason,
+        errorCode: browserRes.errorCode,
+        retryable: false,
+      };
+    }
+
     return {
       outcome: 'skipped',
-      reason: `Epic checkout requires interactive browser confirmation (no CAPTCHA bypass). Open Claim URL or launch Remote Browser (noVNC) for "${offer.title}".`,
+      reason: `Epic checkout requires interactive browser confirmation (no CAPTCHA bypass). Open Claim URL or enable Remote Browser (noVNC) for "${offer.title}".`,
       errorCode: 'MANUAL_CLAIM_REQUIRED',
       retryable: false,
     };

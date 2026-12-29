@@ -54,7 +54,8 @@ async function main() {
   const library = new LibraryService(db, imageCache);
 
   const registry = new ProviderRegistry();
-  const epicProvider = new EpicProvider(accounts, cfg.userAgent);
+  const novnc = new NoVncManager(cfg);
+  const epicProvider = new EpicProvider(accounts, cfg.userAgent, novnc);
   const steamProvider = new SteamProvider(accounts, cfg.userAgent);
   registry.register(epicProvider);
   registry.register(steamProvider);
@@ -63,7 +64,6 @@ async function main() {
     logger.info('boot', 'Mock provider enabled (CLAIMORA_ENABLE_MOCK_PROVIDER=true)');
   }
 
-  const novnc = new NoVncManager(cfg);
   const claimEngine = new ClaimEngine(db, accounts, library, settings, registry);
   const discovery = new DiscoveryManager(db, settings, library, imageCache, cfg.userAgent);
   const scheduler = new ClaimScheduler(settings, accounts, claimEngine);

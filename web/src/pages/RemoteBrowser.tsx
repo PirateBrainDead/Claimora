@@ -16,6 +16,8 @@ import {
   RotateCcw,
   AlertTriangle,
   Wand2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AccountRecord, NoVncSessionRecord } from '../types';
@@ -39,6 +41,7 @@ export function RemoteBrowserPage({
 
   // Copy/Paste Clipboard Bar state
   const [clipText, setClipText] = useState('');
+  const [clipMasked, setClipMasked] = useState(false);
   const [busyClip, setBusyClip] = useState(false);
 
   // Save Session / Manual Auth Code / Browser Health state
@@ -335,12 +338,23 @@ export function RemoteBrowserPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              value={clipText}
-              onChange={(e) => setClipText(e.target.value)}
-              placeholder="Paste password, email, 2FA code, or URL here to send into VNC..."
-              className="min-w-[240px] flex-1 rounded-xl border border-slate-700 bg-[#080b12] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
-            />
+            <div className="relative min-w-[240px] flex-1">
+              <input
+                type={clipMasked ? 'password' : 'text'}
+                value={clipText}
+                onChange={(e) => setClipText(e.target.value)}
+                placeholder="Paste password, email, 2FA code, or URL here to send into VNC..."
+                className="w-full rounded-xl border border-slate-700 bg-[#080b12] py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+              />
+              <button
+                type="button"
+                onClick={() => setClipMasked((m) => !m)}
+                title={clipMasked ? 'Show text' : 'Hide text (password mode)'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-100"
+              >
+                {clipMasked ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              </button>
+            </div>
             <button
               type="button"
               disabled={busyClip || !clipText}
