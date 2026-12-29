@@ -14,6 +14,34 @@ const EPIC_OAUTH_TOKEN_URL = 'https://account-public-service-prod.ol.epicgames.c
 const EPIC_DEVICE_AUTH_URL = 'https://account-public-service-prod.ol.epicgames.com/account/api/oauth/deviceAuthorization';
 const EPIC_FREE_GAMES_URL = 'https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US';
 const EPIC_LIBRARY_ITEMS_URL = 'https://library-service.live.use1a.on.epicgames.com/library/api/public/items?includeMetadata=true';
+const EPIC_CATALOG_BULK_URL = 'https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace';
+
+interface EpicCatalogMeta {
+  title: string;
+  coverUrl: string | null;
+  contentType: 'game' | 'dlc' | 'beta' | 'loot' | 'other';
+  slug: string | null;
+  description: string | null;
+}
+
+function pickEpicCoverImage(keyImages: any[] | undefined): string | null {
+  if (!Array.isArray(keyImages) || keyImages.length === 0) return null;
+  const preferredOrder = [
+    'DieselGameBox',
+    'DieselStoreFrontWide',
+    'OfferImageWide',
+    'DieselGameBoxWide',
+    'DieselGameBoxTall',
+    'Thumbnail',
+    'Featured',
+  ];
+  for (const type of preferredOrder) {
+    const found = keyImages.find((img) => img?.type === type && typeof img?.url === 'string' && img.url);
+    if (found) return found.url;
+  }
+  const first = keyImages.find((img) => typeof img?.url === 'string' && img.url);
+  return first?.url ?? null;
+}
 
 export interface EpicSecretSession {
   accessToken: string;
@@ -383,9 +411,124 @@ export class EpicProvider implements ClaimProvider {
     };
   }
 
+  private async fetchCatalogMetadataBulk(
+    accessToken: string,
+    items: Array<{ namespace: string; catalogItemId: string }>
+  ): Promise<Map<string, EpicCatalogMeta>> {
+    const result = new Map<string, EpicCatalogMeta>();
+    const byNamespace = new Map<string, string[]>();
+    for (const item of items) {
+      if (!item.namespace || !item.catalogItemId) continue;
+      const list = byNamespace.get(item.namespace) ?? [];
+      if (!list.includes(item.catalogItemId)) list.push(item.catalogItemId);
+      byNamespace.set(item.namespace, list);
+    }
+
+    const entries = Array.from(byNamespace.entries());
+    const concurrency = 6;
+    for (let i = 0; i < entries.length; i += concurrency) {
+      const batch = entries.slice(i, i + concurrency);
+      await Promise.all(
+        batch.map(async ([namespace, ids]) => {
+          for (let j = 0; j < ids.length; j += 50) {
+            const chunk = ids.slice(j, j + 50);
+            const params = new URLSearchParams({
+              includeDLCDetails: 'true',
+              includeMainGameDetails: 'true',
+              country: 'US',
+              locale: 'en-US',
+            });
+            for (const id of chunk) params.append('id', id);
+            try {
+              const res = await fetch(
+                `${EPIC_CATALOG_BULK_URL}/${encodeURIComponent(namespace)}/bulk/items?${params.toString()}`,
+                {
+                  headers: {
+                    Authorization: `bearer ${accessToken}`,
+                    'User-Agent': this.userAgent,
+                    Accept: 'application/json',
+                  },
+                }
+              );
+              if (!res.ok) continue;
+              const data = (await res.json()) as Record<string, any>;
+              for (const [itemId, meta] of Object.entries(data)) {
+                if (!meta || typeof meta !== 'object') continue;
+                const title = typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : null;
+                if (!title) continue;
+                const categories: string[] = Array.isArray(meta.categories)
+                  ? meta.categories.map((c: any) => String(c?.path || '').toLowerCase())
+                  : [];
+                const isDlc =
+                  Boolean(meta.mainGameItem) ||
+                  categories.some((p) => p.includes('addons') || p.includes('dlc') || p.includes('seasonpass'));
+                const slug =
+                  meta.customAttributes?.['com.epicgames.app.productSlug']?.value ||
+                  meta.urlSlug ||
+                  null;
+                result.set(`${namespace}:${itemId}`, {
+                  title,
+                  coverUrl: pickEpicCoverImage(meta.keyImages),
+                  contentType: isDlc ? 'dlc' : classifyContentType(title),
+                  slug: typeof slug === 'string' && slug.trim() ? slug.trim() : null,
+                  description: typeof meta.description === 'string' ? meta.description : null,
+                });
+              }
+            } catch {
+              // Isolate single namespace lookup failures so the rest of the library still loads cleanly
+            }
+          }
+        })
+      );
+    }
+
+    return result;
+  }
+
   async fetchLibrary(account: AccountRecord) {
-    const session = this.accounts.loadSecret<EpicSecretSession>(account.id);
+    let session = this.accounts.loadSecret<EpicSecretSession>(account.id);
     if (!session) return [];
+
+    // Silently refresh token if expired or expiring soon
+    const expMs = Date.parse(session.expiresAt);
+    if (Number.isNaN(expMs) || expMs - Date.now() < 5 * 60_000) {
+      const refreshed = await this.refreshSession(account.id, session);
+      if (refreshed) session = refreshed;
+    }
+
+    const rawItems: any[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 15; page++) {
+      const url = cursor ? `${EPIC_LIBRARY_ITEMS_URL}&cursor=${encodeURIComponent(cursor)}` : EPIC_LIBRARY_ITEMS_URL;
+      const res = await fetch(url, {
+        headers: {
+          Authorization: `bearer ${session.accessToken}`,
+          'User-Agent': this.userAgent,
+        },
+      });
+      if (res.status === 401) {
+        throw new Error('Epic library token expired (HTTP 401). Reconnect this account.');
+      }
+      if (!res.ok) {
+        throw new Error(`Epic library sync returned HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as any;
+      const items: any[] = data?.records ?? [];
+      for (const item of items) {
+        if (!item?.catalogItemId) continue;
+        // Skip internal Unreal Engine tooling/marketplace cache items
+        if (item.namespace === 'ue') continue;
+        rawItems.push(item);
+      }
+      cursor = data?.responseMetadata?.nextCursor ?? null;
+      if (!cursor) break;
+    }
+
+    // Resolve real game titles, cover art (DieselGameBox / OfferImageWide), and DLC classification
+    const metaMap = await this.fetchCatalogMetadataBulk(
+      session.accessToken,
+      rawItems.map((i) => ({ namespace: String(i.namespace || ''), catalogItemId: String(i.catalogItemId) }))
+    );
 
     const records: Array<{
       externalId: string;
@@ -400,41 +543,34 @@ export class EpicProvider implements ClaimProvider {
       metadata?: Record<string, unknown>;
     }> = [];
 
-    let cursor: string | null = null;
-    for (let page = 0; page < 15; page++) {
-      const url = cursor ? `${EPIC_LIBRARY_ITEMS_URL}&cursor=${encodeURIComponent(cursor)}` : EPIC_LIBRARY_ITEMS_URL;
-      const res = await fetch(url, {
-        headers: {
-          Authorization: `bearer ${session.accessToken}`,
-          'User-Agent': this.userAgent,
+    for (const item of rawItems) {
+      const ns = String(item.namespace || '');
+      const catalogId = String(item.catalogItemId);
+      const cat = metaMap.get(`${ns}:${catalogId}`);
+      const fallbackAppName =
+        typeof item.appName === 'string' && !/^[0-9a-f]{32}$/i.test(item.appName) ? item.appName : null;
+      const title = cat?.title || item.metadata?.title || fallbackAppName || catalogId;
+      const storeUrl = cat?.slug
+        ? `https://store.epicgames.com/en-US/p/${cat.slug}`
+        : 'https://store.epicgames.com/en-US/library';
+
+      records.push({
+        externalId: catalogId,
+        title: String(title),
+        normalizedTitle: normalizeTitle(String(title)),
+        store: 'Epic Games',
+        platform: 'pc',
+        contentType: cat?.contentType ?? classifyContentType(String(title)),
+        coverUrl: cat?.coverUrl ?? item.metadata?.coverImage ?? null,
+        storeUrl,
+        acquiredAt: item.acquiredDate ?? item.metadata?.acquisitionDate ?? null,
+        metadata: {
+          namespace: ns,
+          sandboxType: item.sandboxType,
+          appName: item.appName ?? null,
+          description: cat?.description ?? null,
         },
       });
-      if (res.status === 401) {
-        throw new Error('Epic library token expired (HTTP 401)');
-      }
-      if (!res.ok) {
-        throw new Error(`Epic library sync returned HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as any;
-      const items: any[] = data?.records ?? [];
-      for (const item of items) {
-        if (!item?.catalogItemId) continue;
-        const title = item.appName || item.catalogItemId;
-        records.push({
-          externalId: String(item.catalogItemId),
-          title: String(item.metadata?.title || title),
-          normalizedTitle: normalizeTitle(String(item.metadata?.title || title)),
-          store: 'Epic Games',
-          platform: 'pc',
-          contentType: item.namespace ? classifyContentType(String(item.metadata?.title || title)) : 'game',
-          coverUrl: item.metadata?.coverImage ?? null,
-          storeUrl: `https://store.epicgames.com/en-US/library`,
-          acquiredAt: item.acquiredDate ?? null,
-          metadata: { namespace: item.namespace, sandboxType: item.sandboxType },
-        });
-      }
-      cursor = data?.responseMetadata?.nextCursor ?? null;
-      if (!cursor) break;
     }
 
     return records;
