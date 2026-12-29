@@ -317,7 +317,7 @@ export function RemoteBrowserPage({
           <div className="space-y-1">
             <div className="font-semibold">Optional Interactive Browser Mode</div>
             <p className="text-indigo-200/85">
-              Set <code className="rounded bg-black/30 px-1 font-mono">NOVNC_ENABLED=true</code> in your Unraid template or Docker environment to enable the sandboxed Xvfb + x11vnc + noVNC + Chromium desktop on port <code className="font-mono">6080</code>.
+              Set <code className="rounded bg-black/30 px-1 font-mono">NOVNC_ENABLED=true</code> in your Unraid template or Docker environment to enable the sandboxed Xvfb + x11vnc + noVNC + Chromium desktop on port <code className="font-mono">3721</code>.
             </p>
           </div>
         </div>

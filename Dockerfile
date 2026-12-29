@@ -19,14 +19,14 @@ RUN npm run typecheck && npm run build && npm test
 FROM node:22-bookworm-slim AS runtime
 
 ENV NODE_ENV=production \
-    PORT=8080 \
+    PORT=3621 \
     HOST=0.0.0.0 \
     CONFIG_DIR=/config \
     TZ=UTC \
     PUID=99 \
     PGID=100 \
     NOVNC_ENABLED=false \
-    NOVNC_PORT=6080 \
+    NOVNC_PORT=3721 \
     DISPLAY=:99
 
 # Install timezone data, gosu (PUID/PGID drop), curl (healthcheck),
@@ -63,7 +63,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh \
     && mkdir -p /config/sessions /config/cache/images
 
 VOLUME ["/config"]
-EXPOSE 8080 6080
+EXPOSE 3621 3721
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=25s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1

@@ -50,7 +50,7 @@ function resolveWebDistDir(): string {
 export function loadConfig(): AppConfig {
   const configDir = resolveDefaultConfigDir();
   return {
-    port: Number(process.env.PORT || 8080),
+    port: Number(process.env.PORT || 3621),
     host: process.env.HOST || '0.0.0.0',
     configDir,
     dbPath: path.join(configDir, 'claimora.db'),
@@ -63,7 +63,7 @@ export function loadConfig(): AppConfig {
     pgid: Number(process.env.PGID || 100),
     secretKeyEnv: process.env.CLAIMORA_SECRET_KEY?.trim() || null,
     novncEnabled: process.env.NOVNC_ENABLED === 'true',
-    novncPort: Number(process.env.NOVNC_PORT || 6080),
+    novncPort: Number(process.env.NOVNC_PORT || 3721),
     novncPublicUrl: process.env.NOVNC_PUBLIC_URL?.trim() || null,
     enableMockProvider: process.env.CLAIMORA_ENABLE_MOCK_PROVIDER === 'true',
     userAgent:

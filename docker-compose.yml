@@ -5,17 +5,17 @@ services:
     container_name: claimora
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "3621:3621"
       # Uncomment if you enable NOVNC_ENABLED=true:
-      # - "6080:6080"
+      # - "3721:3721"
     environment:
       - PUID=99
       - PGID=100
       - TZ=UTC
-      - PORT=8080
+      - PORT=3621
       - CONFIG_DIR=/config
       - NOVNC_ENABLED=false
-      - NOVNC_PORT=6080
+      - NOVNC_PORT=3721
       # Optional: override generated /config/master.key
       # - CLAIMORA_SECRET_KEY=replace-with-64-hex-chars
       # Optional: enable mock sandbox provider for testing
@@ -23,7 +23,7 @@ services:
     volumes:
       - /mnt/user/appdata/claimora:/config
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3621/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3

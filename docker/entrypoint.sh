@@ -4,9 +4,9 @@ set -euo pipefail
 PUID="${PUID:-99}"
 PGID="${PGID:-100}"
 CONFIG_DIR="${CONFIG_DIR:-/config}"
-PORT="${PORT:-8080}"
+PORT="${PORT:-3621}"
 NOVNC_ENABLED="${NOVNC_ENABLED:-false}"
-NOVNC_PORT="${NOVNC_PORT:-6080}"
+NOVNC_PORT="${NOVNC_PORT:-3721}"
 
 # Create/adjust claimora group & user to match Unraid PUID/PGID (default 99:100 nobody:users)
 if ! getent group "${PGID}" >/dev/null 2>&1; then

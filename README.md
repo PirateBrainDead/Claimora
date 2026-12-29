@@ -31,11 +31,11 @@
 docker compose up -d --build
 ```
 
-Open `http://<host>:8080`.
+Open `http://<host>:3621`.
 
 ### Optional noVNC Browser-Auth Fallback
 
-Set `NOVNC_ENABLED=true` and expose port `6080` to enable the embedded `Xvfb + x11vnc + noVNC + Chromium` session inside the container for interactive store logins, Steam Guard prompts, or CAPTCHA confirmation.
+Set `NOVNC_ENABLED=true` and expose port `3721` to enable the embedded `Xvfb + x11vnc + noVNC + Chromium` session inside the container for interactive store logins, Steam Guard prompts, or CAPTCHA confirmation.
 
 ## Unraid Installation
 
@@ -53,12 +53,12 @@ Once GitHub Actions builds and publishes `ghcr.io/piratebraindead/claimora:lates
    ```
 2. In the Unraid WebUI, go to **Docker** → **Add Container** → choose **Claimora** under **User Templates**.
 3. Verify settings:
-   - **WebUI Port**: `8080`
-   - **noVNC Port**: `6080` (only needed if `NOVNC_ENABLED=true`)
+   - **WebUI Port**: `3621`
+   - **noVNC Port**: `3721` (only needed if `NOVNC_ENABLED=true`)
    - **Config Path**: `/mnt/user/appdata/claimora` → `/config`
    - **PUID / PGID**: `99` / `100`
    - **TZ**: your IANA timezone (e.g. `America/New_York`, `Europe/London`)
-4. Click **Apply** and open `http://<UNRAID-IP>:8080`.
+4. Click **Apply** and open `http://<UNRAID-IP>:3621`.
 
 ### Option 2: Build Directly on Unraid (Compose Manager or CLI)
 
