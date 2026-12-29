@@ -4,6 +4,9 @@ services:
     image: ghcr.io/piratebraindead/claimora:latest
     container_name: claimora
     restart: unless-stopped
+    shm_size: "1gb"
+    security_opt:
+      - seccomp:unconfined
     ports:
       - "3621:3621"
       # Uncomment if you enable NOVNC_ENABLED=true:

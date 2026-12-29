@@ -34,28 +34,57 @@ rm -f "${CONFIG_DIR}/sessions/interactive/SingletonLock" \
       "${CONFIG_DIR}/sessions/interactive/SingletonSocket" \
       "${CONFIG_DIR}/sessions/interactive/SingletonCookie" 2>/dev/null || true
 
+# Helper script to (re)launch sandboxed Chromium cleanly with logging (NO --no-sandbox!)
+cat >/usr/local/bin/claimora-launch-browser <<EOF
+#!/usr/bin/env bash
+export DISPLAY=:99
+export HOME="${CONFIG_DIR}"
+export XDG_CONFIG_HOME="${CONFIG_DIR}/.config"
+export XDG_CACHE_HOME="${CONFIG_DIR}/.cache"
+mkdir -p "\${XDG_CONFIG_HOME}" "\${XDG_CACHE_HOME}" "${CONFIG_DIR}/sessions/interactive"
+rm -f "${CONFIG_DIR}/sessions/interactive/SingletonLock" \
+      "${CONFIG_DIR}/sessions/interactive/SingletonSocket" \
+      "${CONFIG_DIR}/sessions/interactive/SingletonCookie" 2>/dev/null || true
+pkill -x chromium 2>/dev/null || true
+sleep 0.5
+TARGET_URL="\${1:-https://store.epicgames.com/en-US/login}"
+echo "[claimora-browser] Launching sandboxed Chromium -> \${TARGET_URL}" > /tmp/chromium.log
+nohup chromium \
+  --disable-dev-shm-usage \
+  --no-first-run \
+  --no-default-browser-check \
+  --start-maximized \
+  --window-position=0,0 \
+  --window-size=1280,760 \
+  --disable-infobars \
+  --remote-debugging-address=127.0.0.1 \
+  --remote-debugging-port=9222 \
+  --user-data-dir="${CONFIG_DIR}/sessions/interactive" \
+  "\${TARGET_URL}" >> /tmp/chromium.log 2>&1 &
+EOF
+chmod +x /usr/local/bin/claimora-launch-browser
+chown "${PUID}:${PGID}" /usr/local/bin/claimora-launch-browser
+
 # Optional embedded noVNC interactive browser desktop for Epic/Steam fallback login
 if [[ "${NOVNC_ENABLED}" == "true" ]]; then
   echo "[claimora] Starting optional noVNC desktop stack on port ${NOVNC_PORT}..."
   export DISPLAY=:99
   export HOME="${CONFIG_DIR}"
+  rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null || true
+  touch /tmp/chromium.log
+  chown "${PUID}:${PGID}" /tmp/chromium.log
+
   gosu "${USER_NAME}:${GROUP_NAME}" Xvfb :99 -screen 0 1280x800x24 -ac &
-  sleep 1
+  for i in $(seq 1 20); do
+    [[ -S /tmp/.X11-unix/X99 ]] && break
+    sleep 0.25
+  done
+
   gosu "${USER_NAME}:${GROUP_NAME}" fluxbox &
+  sleep 0.5
   gosu "${USER_NAME}:${GROUP_NAME}" x11vnc -display :99 -nopw -forever -shared -rfbport 5900 -listen 127.0.0.1 &
   gosu "${USER_NAME}:${GROUP_NAME}" websockify --web=/usr/share/novnc "${NOVNC_PORT}" 127.0.0.1:5900 &
-  # Run Chromium sandboxed as non-root (NO --no-sandbox flag!)
-  # Expose CDP strictly on loopback 127.0.0.1:9222 so Claimora can save signed-in sessions with one click.
-  gosu "${USER_NAME}:${GROUP_NAME}" chromium \
-    --disable-dev-shm-usage \
-    --no-first-run \
-    --no-default-browser-check \
-    --start-maximized \
-    --disable-infobars \
-    --remote-debugging-address=127.0.0.1 \
-    --remote-debugging-port=9222 \
-    --user-data-dir="${CONFIG_DIR}/sessions/interactive" \
-    "https://store.epicgames.com/en-US/login" &
+  gosu "${USER_NAME}:${GROUP_NAME}" /usr/local/bin/claimora-launch-browser "https://store.epicgames.com/en-US/login" &
 fi
 
 echo "[claimora] Launching Claimora as ${PUID}:${PGID} (CONFIG_DIR=${CONFIG_DIR}, PORT=${PORT}, TZ=${TZ:-UTC})"

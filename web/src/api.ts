@@ -134,7 +134,18 @@ export const api = {
   },
 
   getNoVncStatus: () =>
-    request<{ enabled: boolean; port: number; publicUrl: string | null; activeSessions: NoVncSessionRecord[] }>('/api/novnc/status'),
+    request<{
+      enabled: boolean;
+      port: number;
+      publicUrl: string | null;
+      browser?: { running: boolean; cdpReachable: boolean; logTail: string | null };
+      activeSessions: NoVncSessionRecord[];
+    }>('/api/novnc/status'),
+  relaunchNoVncBrowser: (url?: string) =>
+    request<{ launched: boolean; message: string; logTail: string | null }>('/api/novnc/relaunch', {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
+    }),
   startNoVncSession: (accountId: string) =>
     request<{ session: NoVncSessionRecord }>('/api/novnc/sessions', { method: 'POST', body: JSON.stringify({ accountId }) }),
   stopNoVncSession: (id: string) => request<{ stopped: boolean }>(`/api/novnc/sessions/${id}`, { method: 'DELETE' }),

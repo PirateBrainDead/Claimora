@@ -28,12 +28,56 @@ export class NoVncManager {
     return this.cfg.novncEnabled;
   }
 
-  getStatus() {
+  async getStatus() {
+    const browser = await this.getBrowserHealth();
     return {
       enabled: this.cfg.novncEnabled,
       port: this.cfg.novncPort,
       publicUrl: this.cfg.novncPublicUrl,
+      browser,
       activeSessions: Array.from(this.sessions.values()).filter((s) => s.status === 'active' || s.status === 'starting'),
+    };
+  }
+
+  async getBrowserHealth(): Promise<{ running: boolean; cdpReachable: boolean; logTail: string | null }> {
+    if (!this.cfg.novncEnabled) {
+      return { running: false, cdpReachable: false, logTail: null };
+    }
+    const target = await this.getPageTarget();
+    let logTail: string | null = null;
+    try {
+      if (fs.existsSync('/tmp/chromium.log')) {
+        const raw = fs.readFileSync('/tmp/chromium.log', 'utf8').trim();
+        logTail = raw.split(/\r?\n/).slice(-6).join('\n') || null;
+      }
+    } catch {
+      // ignore log read failure
+    }
+    return {
+      running: Boolean(target),
+      cdpReachable: Boolean(target),
+      logTail,
+    };
+  }
+
+  async relaunchBrowser(url = 'https://store.epicgames.com/en-US/login'): Promise<{ launched: boolean; message: string; logTail: string | null }> {
+    if (!this.cfg.novncEnabled) {
+      throw new Error('noVNC is disabled');
+    }
+    if (!fs.existsSync('/usr/local/bin/claimora-launch-browser')) {
+      throw new Error('Browser launcher script not found in container.');
+    }
+    await execFileAsync('/usr/local/bin/claimora-launch-browser', [url], { env: X_ENV });
+    await new Promise((r) => setTimeout(r, 2500));
+    const health = await this.getBrowserHealth();
+    if (health.running) {
+      return { launched: true, message: 'Sandboxed Chromium relaunched and ready!', logTail: health.logTail };
+    }
+    return {
+      launched: false,
+      message:
+        'Sandboxed Chromium exited immediately. Make sure your container has "--security-opt seccomp=unconfined" in Unraid Extra Parameters (required to run Chromium sandboxed inside Docker without --no-sandbox).',
+      logTail: health.logTail,
     };
   }
 

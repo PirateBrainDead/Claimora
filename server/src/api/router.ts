@@ -326,8 +326,19 @@ export function createApiRouter(deps: ApiDependencies): express.Router {
   });
 
   // ---- noVNC Remote Browser Fallback ----
-  router.get('/novnc/status', (_req, res) => {
-    res.json(deps.novnc.getStatus());
+  router.get('/novnc/status', async (_req, res) => {
+    res.json(await deps.novnc.getStatus());
+  });
+
+  router.post('/novnc/relaunch', async (req, res) => {
+    const schema = z.object({ url: z.string().url().optional() });
+    const parsed = schema.safeParse(req.body ?? {});
+    try {
+      const result = await deps.novnc.relaunchBrowser(parsed.success ? parsed.data.url : undefined);
+      res.status(result.launched ? 200 : 500).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.get('/novnc/sessions', (_req, res) => {

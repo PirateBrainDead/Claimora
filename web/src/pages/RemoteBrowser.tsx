@@ -13,6 +13,8 @@ import {
   CheckCircle2,
   Loader2,
   Globe,
+  RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../api';
 import type { AccountRecord, NoVncSessionRecord } from '../types';
@@ -38,20 +40,48 @@ export function RemoteBrowserPage({
   const [clipText, setClipText] = useState('');
   const [busyClip, setBusyClip] = useState(false);
 
-  // Save Session / Manual Auth Code state
+  // Save Session / Manual Auth Code / Browser Health state
   const [savingSession, setSavingSession] = useState(false);
+  const [relaunching, setRelaunching] = useState(false);
   const [manualCode, setManualCode] = useState('');
+  const [browserHealth, setBrowserHealth] = useState<{ running: boolean; logTail: string | null } | null>(null);
 
   const selectedAccount = accounts.find((a) => a.id === selectedId) ?? null;
 
+  const refreshStatus = async () => {
+    const st = await api.getNoVncStatus();
+    setNovncEnabled(st.enabled);
+    if (st.browser) setBrowserHealth({ running: st.browser.running, logTail: st.browser.logTail });
+    if (st.activeSessions.length > 0 && !session) {
+      setSession(st.activeSessions[0]);
+    }
+  };
+
   useEffect(() => {
-    void api.getNoVncStatus().then((st) => {
-      setNovncEnabled(st.enabled);
-      if (st.activeSessions.length > 0 && !session) {
-        setSession(st.activeSessions[0]);
-      }
-    });
+    void refreshStatus();
+    const timer = setInterval(() => void refreshStatus(), 10_000);
+    return () => clearInterval(timer);
   }, []);
+
+  const handleRelaunch = async () => {
+    setRelaunching(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const target =
+        selectedAccount?.provider === 'steam'
+          ? 'https://store.steampowered.com/login/'
+          : 'https://store.epicgames.com/en-US/login';
+      const res = await api.relaunchNoVncBrowser(target);
+      setNotice(res.message);
+      await refreshStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      await refreshStatus();
+    } finally {
+      setRelaunching(false);
+    }
+  };
 
   useEffect(() => {
     if (initialAccountId) setSelectedId(initialAccountId);
@@ -220,6 +250,16 @@ export function RemoteBrowserPage({
           Save Signed-In Session
         </button>
 
+        <button
+          type="button"
+          disabled={!selectedId || !novncEnabled || relaunching}
+          onClick={() => void handleRelaunch()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-400/50 disabled:opacity-50"
+        >
+          <RotateCcw className={`h-3.5 w-3.5 ${relaunching ? 'animate-spin' : ''}`} />
+          Relaunch Browser
+        </button>
+
         {session?.status === 'active' && (
           <button
             type="button"
@@ -297,6 +337,35 @@ export function RemoteBrowserPage({
               Copy from Browser
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Browser Sandbox Health Warning */}
+      {novncEnabled && browserHealth && !browserHealth.running && (
+        <div className="space-y-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs text-amber-100">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-amber-200">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4" />
+              Chromium is not currently running inside noVNC
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleRelaunch()}
+              disabled={relaunching}
+              className="rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              {relaunching ? 'Relaunching...' : 'Relaunch Chromium'}
+            </button>
+          </div>
+          <p className="text-amber-100/90">
+            To run Chromium <strong>sandboxed (without <code className="font-mono">--no-sandbox</code>)</strong> inside Docker on Unraid, add{' '}
+            <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-amber-200">--security-opt seccomp=unconfined</code> to your container&apos;s <strong>Extra Parameters</strong> and restart it.
+          </p>
+          {browserHealth.logTail && (
+            <pre className="max-h-28 overflow-auto rounded-lg bg-black/50 p-2 font-mono text-[10px] text-amber-200/80">
+              {browserHealth.logTail}
+            </pre>
+          )}
         </div>
       )}
 
